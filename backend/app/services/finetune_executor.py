@@ -133,6 +133,31 @@ def materialise(
     )
 
 
+_SKIP_RATIO_LIMIT = 0.20
+
+
+def check_materialisation_quality(
+    mat: MaterialisationResult, *, limit: float = _SKIP_RATIO_LIMIT
+) -> None:
+    """Refuse to start training when too many rows would be skipped.
+
+    Catches the case where a classifier's dataset has drifted away from
+    the task's declared labels — better to fail loud at kickoff than to
+    train on a tiny fraction and report deceptively confident metrics.
+    """
+    if mat.total_rows == 0:
+        return
+    ratio = mat.skipped / mat.total_rows
+    if ratio <= limit:
+        return
+    raise ValueError(
+        f"Refusing to start: {mat.skipped}/{mat.total_rows} rows "
+        f"({ratio:.0%}) would be skipped, above the {limit:.0%} threshold. "
+        f"{mat.summary()}. Fix the dataset's column mapping or align label "
+        "values with the task's declared label set, then retry."
+    )
+
+
 # Backwards-compatible thin wrapper. The mock execution path here still
 # calls this; real_finetune.py now uses materialise() directly.
 def _materialise_pairs(
@@ -325,6 +350,7 @@ def execute_finetune(
         else ""
     )
     mat = materialise(dataset, task)
+    check_materialisation_quality(mat)
     training_pairs = mat.pairs
     if training_pairs:
         pair_summary = (

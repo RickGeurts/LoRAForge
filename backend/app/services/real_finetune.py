@@ -41,11 +41,31 @@ ADAPTERS_ROOT = (
     Path(__file__).resolve().parent.parent.parent / "data" / "adapters"
 )
 _VAL_RATIO = 0.1
-_VAL_MAX_NEW_TOKENS = 24
+# Classifiers emit a label + short rationale; 24 tokens covers it.
+# Generators (clause extractors) produce structured multi-line lists; the
+# real prospectus extractor outputs ~25KB per document. We can't generate
+# at full size during eval (would blow latency), so cap at ~512 tokens —
+# enough to capture the first several clauses for ROUGE comparison.
+_VAL_MAX_NEW_TOKENS_CLASSIFIER = 24
+_VAL_MAX_NEW_TOKENS_GENERATOR = 512
+# Generators need more pairs to produce a meaningful split (the val set
+# isn't a metric in itself; you need enough variation that ROUGE noise
+# averages out). Refuse training below this.
+_GENERATOR_MIN_PAIRS = 5
 _SPLIT_SEED = 42
 
 _POSITIVE_LABEL = "eligible"
 _NEGATIVE_LABEL = "not_eligible"
+
+
+def _is_classifier_task(task: Task | None) -> bool:
+    """Treat anything not explicitly a generator as classifier-shaped.
+
+    Pre-existing data (some Tasks predate `kind`) is binary-classifier by
+    construction; we only divert to generator handling when the task
+    declares `kind="generator"` explicitly.
+    """
+    return task is None or task.kind != "generator"
 
 
 def is_supported_base(base_model: str) -> bool:
@@ -56,13 +76,13 @@ def is_supported_base(base_model: str) -> bool:
 
 def _split_pairs(
     pairs: list[TrainingPair],
+    task: Task | None = None,
 ) -> tuple[list[TrainingPair], list[TrainingPair]]:
     """Deterministic 90/10 split by shuffling with a fixed seed.
 
-    Stratified would be nicer but for a 200-row balanced dataset, plain
-    shuffle yields close to 50/50 in val by chance. We sanity-check that
-    val isn't accidentally degenerate (e.g. all one class) — if it is, we
-    flip a few pairs from train into val so eval is meaningful.
+    For classifier tasks: stratified-ish — if val ends up with one class
+    by chance, swap a pair in so eval is meaningful. For generator tasks
+    that has no meaning (no labels), so we skip the rebalancing.
     """
     rnd = random.Random(_SPLIT_SEED)
     shuffled = list(pairs)
@@ -71,6 +91,9 @@ def _split_pairs(
     val_size = max(1, int(len(shuffled) * _VAL_RATIO))
     val = shuffled[:val_size]
     train = shuffled[val_size:]
+
+    if not _is_classifier_task(task):
+        return train, val
 
     val_labels = {_extract_label(p.completion) for p in val}
     if len(val_labels) < 2 and len(pairs) >= 4:
@@ -139,6 +162,65 @@ def _binary_metrics(
     return accuracy, f1
 
 
+def _generator_rouge_metrics(
+    predictions: list[str], golds: list[str]
+) -> tuple[float, float, float]:
+    """ROUGE-L precision / recall / F1 averaged across val pairs.
+
+    Stemmed so paraphrasable inflections ("redeem"/"redeemed") don't
+    penalise the model unfairly. ROUGE-L on the full prediction string
+    is a coarse signal — paraphrase-tolerant but order-sensitive — but
+    it gives a real numeric learning curve for clause extraction
+    where exact-match is too strict.
+    """
+    if not predictions:
+        return 0.0, 0.0, 0.0
+    from rouge_score import rouge_scorer
+
+    scorer = rouge_scorer.RougeScorer(["rougeL"], use_stemmer=True)
+    p_total = r_total = f_total = 0.0
+    n = 0
+    for pred, gold in zip(predictions, golds):
+        if not gold:
+            # No reference text → no comparison possible; skip without
+            # poisoning the average.
+            continue
+        score = scorer.score(gold, pred)["rougeL"]
+        p_total += score.precision
+        r_total += score.recall
+        f_total += score.fmeasure
+        n += 1
+    if n == 0:
+        return 0.0, 0.0, 0.0
+    return p_total / n, r_total / n, f_total / n
+
+
+def _format_eval_samples(
+    val_pairs: list[TrainingPair],
+    predictions: list[str],
+    *,
+    max_samples: int = 2,
+    snippet_chars: int = 600,
+) -> str:
+    """Render a handful of (gold vs predicted) pairs for the audit notes.
+
+    Generator metrics are not interpretable on their own — a 0.42 ROUGE-L
+    could be "model is confused" or "model paraphrases heavily but the
+    facts are right". Sample outputs let a human eyeball both interpretations.
+    """
+    chunks: list[str] = []
+    for pair, pred in list(zip(val_pairs, predictions))[:max_samples]:
+        gold = pair.completion or ""
+        chunks.append(
+            f"--- val sample (rowId={pair.row_id or '?'}) ---\n"
+            f"GOLD ({len(gold):,} chars):\n{gold[:snippet_chars]}"
+            + (" …" if len(gold) > snippet_chars else "")
+            + f"\n\nPREDICTED ({len(pred):,} chars):\n{pred[:snippet_chars]}"
+            + (" …" if len(pred) > snippet_chars else "")
+        )
+    return "\n\n".join(chunks)
+
+
 def execute_real_finetune(
     *,
     dataset: Dataset,
@@ -151,9 +233,13 @@ def execute_real_finetune(
 ) -> tuple[FineTuneRun, Adapter]:
     started = started_at or datetime.now(timezone.utc)
 
-    from app.services.finetune_executor import materialise
+    from app.services.finetune_executor import (
+        check_materialisation_quality,
+        materialise,
+    )
 
     mat = materialise(dataset, task)
+    check_materialisation_quality(mat)
     pairs = mat.pairs
     if not pairs:
         raise ValueError(
@@ -161,11 +247,26 @@ def execute_real_finetune(
             "with a non-empty prompt template. None were materialised."
         )
 
-    train_pairs, val_pairs = _split_pairs(pairs)
+    is_classifier = _is_classifier_task(task)
+    if not is_classifier and len(pairs) < _GENERATOR_MIN_PAIRS:
+        raise ValueError(
+            f"Generator-task fine-tuning needs at least {_GENERATOR_MIN_PAIRS} "
+            f"materialised pairs to produce a meaningful train/val split — "
+            f"got {len(pairs)}. Label more documents in LabelLex (or add more "
+            "rows to the dataset) and re-publish."
+        )
+
+    train_pairs, val_pairs = _split_pairs(pairs, task)
     if not val_pairs:
         raise ValueError(
             "Dataset too small to split off a validation set. Add more rows."
         )
+
+    val_max_new_tokens = (
+        _VAL_MAX_NEW_TOKENS_CLASSIFIER
+        if is_classifier
+        else _VAL_MAX_NEW_TOKENS_GENERATOR
+    )
 
     adapter_id = f"adp_{uuid.uuid4().hex[:10]}"
     adapter_path = ADAPTERS_ROOT / adapter_id
@@ -216,25 +317,37 @@ def execute_real_finetune(
         "Dataset",
         f"Loaded {dataset.row_count} examples from '{dataset.name}'.",
     )
-    val_label_counts = {
-        _POSITIVE_LABEL: sum(
-            1 for p in val_pairs if _extract_label(p.completion) == _POSITIVE_LABEL
-        ),
-        _NEGATIVE_LABEL: sum(
-            1 for p in val_pairs if _extract_label(p.completion) == _NEGATIVE_LABEL
-        ),
-    }
     skipped_note = ""
     if mat.skipped:
         skipped_note = f" Skipped {mat.skipped} row(s): {mat.summary()}."
+    if is_classifier:
+        val_label_counts = {
+            _POSITIVE_LABEL: sum(
+                1 for p in val_pairs
+                if _extract_label(p.completion) == _POSITIVE_LABEL
+            ),
+            _NEGATIVE_LABEL: sum(
+                1 for p in val_pairs
+                if _extract_label(p.completion) == _NEGATIVE_LABEL
+            ),
+        }
+        pair_note = (
+            f"val labels = {val_label_counts[_POSITIVE_LABEL]} eligible, "
+            f"{val_label_counts[_NEGATIVE_LABEL]} not_eligible."
+        )
+    else:
+        avg_completion_chars = (
+            sum(len(p.completion) for p in val_pairs) // max(1, len(val_pairs))
+        )
+        pair_note = (
+            f"generator task ({task.id if task else '?'}); "
+            f"avg val completion length ≈ {avg_completion_chars:,} chars."
+        )
     _emit(
         "stage_pairs",
         "Materialise prompts",
         f"Built {len(pairs)} pairs; train/val split {len(train_pairs)}/"
-        f"{len(val_pairs)}; val labels = "
-        f"{val_label_counts[_POSITIVE_LABEL]} eligible, "
-        f"{val_label_counts[_NEGATIVE_LABEL]} not_eligible."
-        + skipped_note,
+        f"{len(val_pairs)}; {pair_note}" + skipped_note,
     )
 
     tokenizer = AutoTokenizer.from_pretrained(base_model)
@@ -313,18 +426,25 @@ def execute_real_finetune(
     # Per-epoch training-loss + per-epoch validation-eval state.
     losses: list[float] = []
     history: list[FineTuneStep] = []
+    # Last per-epoch raw model outputs, kept so the final adapter notes
+    # can include sample (gold vs predicted) snippets for human review —
+    # essential for generator tasks where a single ROUGE number isn't
+    # interpretable on its own.
+    last_predictions: list[str] = []
 
     def _evaluate_on_val() -> tuple[float, float, float]:
-        """Run greedy generation against the val pairs, parse the label,
-        return (accuracy, f1, mean_token_loss). Token loss is approximated
-        as -log probability of the gold completion's first token; we just
-        re-use the standard forward and read out cross-entropy. Cheaper to
-        leave that out and report 0.0 — accuracy/f1 are what reviewers
-        care about.
+        """Run greedy generation against the val pairs and compute metrics.
+
+        Classifier tasks: parse the predicted label, return binary
+        (accuracy, f1, 0.0). Generator tasks: return ROUGE-L
+        (recall, f1, 0.0) so the existing FineTuneStep schema stays
+        unchanged — the metrics pane is task-aware via the notes field.
+        Eval loss is reported as 0 in both cases; train loss is logged
+        alongside via the callback.
         """
+        nonlocal last_predictions
         model.eval()
-        preds: list[str] = []
-        golds: list[str] = []
+        raw_responses: list[str] = []
         for pair in val_pairs:
             messages = [
                 {"role": "user", "content": pair.prompt},
@@ -336,18 +456,26 @@ def execute_real_finetune(
             with torch.no_grad():
                 output = model.generate(
                     **inputs,
-                    max_new_tokens=_VAL_MAX_NEW_TOKENS,
+                    max_new_tokens=val_max_new_tokens,
                     do_sample=False,
                     pad_token_id=tokenizer.pad_token_id,
                 )
             prompt_len = inputs["input_ids"].shape[-1]
             new_tokens = output[0, prompt_len:]
             response = tokenizer.decode(new_tokens, skip_special_tokens=True)
-            preds.append(_parse_predicted_label(response))
-            golds.append(_extract_label(pair.completion))
+            raw_responses.append(response)
         model.train()
-        accuracy, f1 = _binary_metrics(preds, golds)
-        return accuracy, f1, 0.0
+        last_predictions = raw_responses
+
+        if is_classifier:
+            preds = [_parse_predicted_label(r) for r in raw_responses]
+            golds = [_extract_label(p.completion) for p in val_pairs]
+            accuracy, f1 = _binary_metrics(preds, golds)
+            return accuracy, f1, 0.0
+
+        golds = [p.completion for p in val_pairs]
+        _, recall, f1 = _generator_rouge_metrics(raw_responses, golds)
+        return recall, f1, 0.0
 
     # Compute total expected steps so the progress fraction is meaningful
     # before the trainer starts emitting state.global_step.
@@ -413,13 +541,17 @@ def execute_real_finetune(
                     evalLoss=round(avg_loss, 4),
                 )
             )
+            metric_label = (
+                f"accuracy={accuracy:.3f}, f1={f1:.3f}"
+                if is_classifier
+                else f"rougeL_recall={accuracy:.3f}, rougeL_f1={f1:.3f}"
+            )
             _emit(
                 f"stage_epoch_{epoch}",
                 f"Epoch {epoch} eval",
                 f"Validation on {len(val_pairs)} examples: "
-                f"accuracy={accuracy:.3f}, f1={f1:.3f}, "
-                f"train_loss={avg_loss:.4f}.",
-                ms=int(_VAL_MAX_NEW_TOKENS * len(val_pairs) * 30),
+                f"{metric_label}, train_loss={avg_loss:.4f}.",
+                ms=int(val_max_new_tokens * len(val_pairs) * 30),
             )
 
     args = TrainingArguments(
@@ -478,23 +610,47 @@ def execute_real_finetune(
     final_accuracy = final_step.accuracy if final_step else 0.0
     final_f1 = final_step.f1 if final_step else 0.0
 
+    if is_classifier:
+        notes = (
+            f"Real QLoRA training on {torch.cuda.get_device_name(0)}. "
+            f"accuracy/f1 measured on a {len(val_pairs)}-example held-out "
+            "split via greedy generation."
+        )
+        eval_summary = (
+            f"Final val accuracy {final_accuracy:.3f}, f1 {final_f1:.3f}"
+        )
+    else:
+        sample_block = _format_eval_samples(val_pairs, last_predictions)
+        notes = (
+            f"Real QLoRA training on {torch.cuda.get_device_name(0)} "
+            f"(generator task). accuracy field = ROUGE-L recall, f1 field = "
+            f"ROUGE-L F1, both averaged over {len(val_pairs)} held-out "
+            f"examples via greedy generation (max {val_max_new_tokens} "
+            "new tokens per pair).\n\n"
+            "ROUGE-L is paraphrase-tolerant but order-sensitive; treat the "
+            "headline number as a learning-curve signal, not a quality "
+            "verdict. Sample (gold vs predicted) outputs from the final "
+            "epoch are shown below.\n\n"
+            f"{sample_block}"
+        )
+        eval_summary = (
+            f"Final val ROUGE-L recall {final_accuracy:.3f}, "
+            f"f1 {final_f1:.3f}"
+        )
+
     metrics = FineTuneMetrics(
         accuracy=round(final_accuracy, 4),
         f1=round(final_f1, 4),
         evalLoss=round(final_loss, 4),
-        notes=(
-            "Real QLoRA training on "
-            f"{torch.cuda.get_device_name(0)}. accuracy/f1 measured on a "
-            f"{len(val_pairs)}-example held-out split via greedy generation."
-        ),
+        notes=notes,
         history=history,
     )
 
     _emit(
         "stage_evaluation",
         "Final Evaluation",
-        f"Final val accuracy {final_accuracy:.3f}, f1 {final_f1:.3f} on "
-        f"{len(val_pairs)} held-out examples (final train loss {final_loss:.4f}).",
+        f"{eval_summary} on {len(val_pairs)} held-out examples "
+        f"(final train loss {final_loss:.4f}).",
     )
 
     relative_weights = f"data/adapters/{adapter_id}"

@@ -20,3 +20,5 @@ bitsandbytes==0.49.2
 accelerate==1.13.0
 datasets==4.8.5
 sentencepiece==0.2.1
+# Generator-task evaluation (real_finetune.py: _generator_rouge_metrics).
+rouge-score==0.1.2

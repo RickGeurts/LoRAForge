@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import os
+import re
 import socket
 import time
 from collections import deque
@@ -76,6 +77,26 @@ class FetchedDocument:
 
 
 @dataclass
+class FetchedPage:
+    """An HTML page, as source discovery sees it.
+
+    `links` is absolute and de-fragmented; the count of PDF links on a
+    page turns out to be one of the better signals that it is a debt-IR
+    index rather than a marketing page.
+    """
+
+    url: str
+    title: str
+    text: str
+    links: list[str]
+    http_status: int
+    fetched_at: datetime
+
+    def pdf_links(self) -> list[str]:
+        return [u for u in self.links if urlparse(u).path.lower().endswith(".pdf")]
+
+
+@dataclass
 class CrawlLimits:
     allowed_domains: list[str]
     max_depth: int = 2
@@ -126,6 +147,19 @@ class _LinkExtractor(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._in_title and len(self.title) < 300:
             self.title += data.strip()
+
+
+_SCRIPT_RE = re.compile(rb"<script[^>]*>.*?</script>", re.I | re.S)
+_STYLE_RE = re.compile(rb"<style[^>]*>.*?</style>", re.I | re.S)
+_TAG_RE = re.compile(rb"<[^>]+>")
+
+
+def _visible_text(body: bytes, limit: int = 20000) -> str:
+    """Strip tags for keyword scoring. Crude on purpose — good enough to
+    tell a debt-IR index from a careers page, with no new dependency."""
+    cleaned = _STYLE_RE.sub(b" ", _SCRIPT_RE.sub(b" ", body))
+    text = _TAG_RE.sub(b" ", cleaned).decode("utf-8", errors="replace")
+    return re.sub(r"\s+", " ", text).strip()[:limit]
 
 
 def normalise_domain(value: str) -> str:
@@ -237,6 +271,7 @@ class Spider:
         limits: CrawlLimits,
         on_event: Callable[[str, str, str | None], None] | None = None,
         on_progress: Callable[["CrawlStats"], None] | None = None,
+        on_page: Callable[["FetchedPage"], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> None:
         parsed = urlparse(root_url)
@@ -260,6 +295,10 @@ class Spider:
         # reported only through events leaves a working crawl looking
         # frozen.
         self._on_progress = on_progress or (lambda stats: None)
+        # Handed every HTML page fetched. The document crawler ignores
+        # pages (it wants PDFs); source discovery judges the pages
+        # themselves and ignores the PDFs.
+        self._on_page = on_page or (lambda page: None)
         self._should_stop = should_stop or (lambda: False)
         self.stats = CrawlStats()
 
@@ -463,29 +502,40 @@ class Spider:
 
         if not any(ct in content_type for ct in _HTML_CONTENT_TYPES):
             return None
-        if depth >= self.limits.max_depth:
-            return None
 
-        self._enqueue_links(body, url, depth, frontier)
-        return None
-
-    def _enqueue_links(
-        self,
-        body: bytes,
-        page_url: str,
-        depth: int,
-        frontier: deque[tuple[str, int]],
-    ) -> None:
         parser = _LinkExtractor()
         try:
             parser.feed(body.decode("utf-8", errors="replace"))
         except Exception:
             # A malformed page shouldn't end the crawl.
-            self._event("error", "Could not parse HTML for links.", page_url)
-            return
+            self._event("error", "Could not parse HTML.", url)
+            return None
 
+        self._on_page(
+            FetchedPage(
+                url=str(response.url),
+                title=parser.title.strip(),
+                text=_visible_text(body),
+                links=[urldefrag(urljoin(url, h)).url for h in parser.links],
+                http_status=response.status_code,
+                fetched_at=datetime.now(timezone.utc),
+            )
+        )
+
+        if depth >= self.limits.max_depth:
+            return None
+        self._enqueue_links(parser.links, url, depth, frontier)
+        return None
+
+    def _enqueue_links(
+        self,
+        hrefs: list[str],
+        page_url: str,
+        depth: int,
+        frontier: deque[tuple[str, int]],
+    ) -> None:
         added = 0
-        for href in parser.links:
+        for href in hrefs:
             absolute = urldefrag(urljoin(page_url, href)).url
             if absolute in self._seen_urls:
                 continue

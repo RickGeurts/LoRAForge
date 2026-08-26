@@ -147,6 +147,18 @@ def delete_source(source_id: str, session: Session = Depends(get_session)) -> No
     row = session.get(CrawlSourceTable, source_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Source not found")
+
+    # Institutions point at the source approved for them. Leaving that
+    # pointer behind would both dangle and make the institution look
+    # already-sourced, so discovery would never sweep it again.
+    from app.models.institution import InstitutionTable
+
+    for institution in session.exec(
+        select(InstitutionTable).where(InstitutionTable.source_id == source_id)
+    ).all():
+        institution.source_id = None
+        session.add(institution)
+
     session.delete(row)
     session.commit()
 

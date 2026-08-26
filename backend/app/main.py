@@ -9,6 +9,7 @@ from app.routers import (
     adapters,
     crawl,
     datasets,
+    discovery,
     documents,
     finetune,
     ollama,
@@ -55,6 +56,7 @@ app.include_router(finetune.router)
 app.include_router(ollama.router)
 app.include_router(rules.router)
 app.include_router(crawl.router)
+app.include_router(discovery.router)
 
 
 @app.get("/")

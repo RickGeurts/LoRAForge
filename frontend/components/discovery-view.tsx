@@ -1,0 +1,413 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+
+import {
+  api,
+  type DiscoveryRun,
+  type Institution,
+  type SourceCandidate,
+} from "@/lib/api";
+
+const POLL_MS = 2000;
+
+function scoreTone(score: number): string {
+  if (score >= 0.7)
+    return "bg-emerald-100 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200";
+  if (score >= 0.4)
+    return "bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200";
+  return "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300";
+}
+
+/**
+ * The source-discovery loop: import the bank universe, sweep those banks'
+ * sites for their debt-IR page, and review what the sweep proposes.
+ *
+ * Approving a page registers it as a CrawlSource — this screen decides
+ * *where* the document crawler is allowed to look, which is why nothing
+ * here registers anything without a human verdict.
+ */
+export function DiscoveryView({
+  initialInstitutions,
+  initialRun,
+}: {
+  initialInstitutions: Institution[];
+  initialRun: DiscoveryRun | null;
+}) {
+  const [institutions, setInstitutions] =
+    useState<Institution[]>(initialInstitutions);
+  const [run, setRun] = useState<DiscoveryRun | null>(initialRun);
+  const [candidates, setCandidates] = useState<SourceCandidate[]>([]);
+  const [importText, setImportText] = useState("");
+  const [reviewer, setReviewer] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [showImport, setShowImport] = useState(false);
+
+  const live = run?.status === "queued" || run?.status === "running";
+
+  const refresh = useCallback(async () => {
+    try {
+      const [insts, runs] = await Promise.all([
+        api.institutions(),
+        api.discoveryRuns(),
+      ]);
+      setInstitutions(insts);
+      const latest = [...runs].sort((a, b) =>
+        b.startedAt.localeCompare(a.startedAt),
+      )[0];
+      setRun(latest ?? null);
+      setCandidates(
+        latest ? await api.sourceCandidates({ runId: latest.id }) : [],
+      );
+    } catch {
+      // Transient poll failures aren't worth interrupting the view.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(() => void refresh(), POLL_MS);
+    return () => clearInterval(t);
+  }, [live, refresh]);
+
+  const resolved = institutions.filter((i) => i.domain || i.seedUrl);
+  const unresolved = institutions.filter((i) => !i.domain && !i.seedUrl);
+  const sourced = institutions.filter((i) => i.sourceId);
+  const pending = candidates.filter((c) => c.status === "pending");
+  const decided = candidates.filter((c) => c.status !== "pending");
+
+  const doImport = async () => {
+    if (!importText.trim()) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const added = await api.importInstitutions(importText);
+      setImportText("");
+      setShowImport(false);
+      setMessage(`Imported ${added.length} institution(s).`);
+      await refresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Import failed.");
+    }
+    setBusy(false);
+  };
+
+  const startSweep = async () => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.startDiscovery({ maxPagesPerSite: 40, maxDepth: 2 });
+      await refresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Could not start sweep.");
+    }
+    setBusy(false);
+  };
+
+  const stopSweep = async () => {
+    if (!run) return;
+    setBusy(true);
+    try {
+      await api.stopDiscovery(run.id);
+      await refresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Could not stop.");
+    }
+    setBusy(false);
+  };
+
+  const decide = async (
+    candidate: SourceCandidate,
+    decision: "approved" | "rejected",
+  ) => {
+    const who = reviewer.trim();
+    if (!who) {
+      setMessage("Enter your name — decisions are recorded against it.");
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    try {
+      const updated = await api.decideSourceCandidate(candidate.id, {
+        decision,
+        reviewer: who,
+      });
+      setMessage(
+        decision === "approved"
+          ? `Registered ${updated.institutionName} as a crawl source.`
+          : `Rejected ${updated.url}.`,
+      );
+      await refresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Could not save.");
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
+            Bank universe
+          </h2>
+          <button
+            type="button"
+            onClick={() => setShowImport((v) => !v)}
+            className="text-xs px-2.5 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900"
+          >
+            {showImport ? "Cancel" : "Import"}
+          </button>
+        </div>
+
+        <dl className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
+          {[
+            ["Institutions", institutions.length],
+            ["With a domain", resolved.length],
+            ["Unresolved", unresolved.length],
+            ["Sourced", sourced.length],
+          ].map(([label, value]) => (
+            <div key={String(label)}>
+              <dt className="text-xs uppercase tracking-wide text-zinc-500">
+                {label}
+              </dt>
+              <dd className="text-zinc-900 dark:text-zinc-50 tabular-nums">
+                {value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+
+        {unresolved.length > 0 ? (
+          <p className="mt-3 text-xs text-amber-800 dark:text-amber-300">
+            {unresolved.length} institution(s) have no website on record and
+            cannot be swept. They are kept in the registry so the gap in
+            coverage stays visible.
+          </p>
+        ) : null}
+
+        {showImport ? (
+          <div className="mt-4 space-y-2">
+            <textarea
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              rows={6}
+              placeholder={
+                "One per line — either a URL:\n" +
+                "https://www.bank.com/investor-relations/debt-investors\n" +
+                "or name,country,domain:\n" +
+                "Example Bank N.V.,NL,examplebank.com"
+              }
+              className="w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1.5 text-xs font-mono"
+            />
+            <button
+              type="button"
+              onClick={doImport}
+              disabled={busy || !importText.trim()}
+              className="text-sm px-3 py-1.5 rounded-md bg-zinc-900 dark:bg-zinc-50 text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
+            >
+              {busy ? "Importing…" : "Import"}
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
+            Discovery sweep
+          </h2>
+          <div className="flex items-center gap-2">
+            {live ? (
+              <button
+                type="button"
+                onClick={stopSweep}
+                disabled={busy || run?.stopRequested}
+                className="text-xs px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-900/60 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 disabled:opacity-50"
+              >
+                {run?.stopRequested ? "Stopping…" : "Stop"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={startSweep}
+                disabled={busy || resolved.length === 0}
+                className="text-xs px-2.5 py-1 rounded-md bg-zinc-900 dark:bg-zinc-50 text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
+              >
+                Sweep for debt-IR pages
+              </button>
+            )}
+          </div>
+        </div>
+
+        {run ? (
+          <>
+            <div className="mt-3 h-2 rounded-full bg-zinc-100 dark:bg-zinc-900 overflow-hidden">
+              <div
+                className={`h-full transition-all duration-500 ${
+                  run.status === "failed" ? "bg-red-500" : "bg-emerald-500"
+                }`}
+                style={{ width: `${Math.round(run.progress * 100)}%` }}
+              />
+            </div>
+            <p className="mt-2 text-xs text-zinc-600 dark:text-zinc-400">
+              {run.status} · {run.institutionsDone}/{run.institutionsTotal}{" "}
+              institutions · {run.pagesVisited} pages · {run.candidatesFound}{" "}
+              candidate page(s)
+            </p>
+            {run.events.length > 0 ? (
+              <ol className="mt-3 max-h-52 overflow-y-auto text-xs space-y-1">
+                {run.events.slice(-40).map((e, i) => (
+                  <li key={i} className="flex gap-2">
+                    <span className="text-[10px] font-mono uppercase text-zinc-400 w-20 shrink-0">
+                      {e.kind}
+                    </span>
+                    <span className="text-zinc-700 dark:text-zinc-300">
+                      {e.message}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            ) : null}
+          </>
+        ) : (
+          <p className="mt-2 text-sm text-zinc-500">
+            No sweep yet. Import institutions with a website, then sweep to
+            find each bank&apos;s debt-investor page.
+          </p>
+        )}
+      </div>
+
+      <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 overflow-hidden">
+        <header className="px-5 py-3 border-b border-zinc-200 dark:border-zinc-800">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
+              Candidate sources
+            </h2>
+            <span className="text-xs text-zinc-500">
+              {pending.length} awaiting you · {decided.length} decided
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-zinc-500">
+            Approving registers the page as a crawl source, with its allowlist
+            pinned to that host. Every verdict is kept in{" "}
+            <Link
+              href="/datasets/ds_ir_page_relevance"
+              className="underline hover:text-zinc-900 dark:hover:text-zinc-50"
+            >
+              the IR-page feedback dataset
+            </Link>{" "}
+            to train the classifier that ranks the next sweep.
+          </p>
+          <input
+            value={reviewer}
+            onChange={(e) => setReviewer(e.target.value)}
+            placeholder="Your name"
+            className="mt-3 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1 text-xs w-40"
+          />
+          {message ? (
+            <p className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">
+              {message}
+            </p>
+          ) : null}
+        </header>
+
+        {candidates.length === 0 ? (
+          <p className="px-5 py-10 text-sm text-zinc-500 text-center">
+            {live
+              ? "Nothing proposed yet — pages appear as the sweep visits each bank."
+              : "No candidate pages."}
+          </p>
+        ) : (
+          <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
+            {[...pending, ...decided].map((c) => (
+              <li key={c.id} className="px-5 py-4">
+                <div className="flex items-baseline justify-between gap-3">
+                  <p className="text-sm text-zinc-900 dark:text-zinc-50 truncate">
+                    {c.institutionName}
+                    {c.title ? (
+                      <span className="text-zinc-500"> — {c.title}</span>
+                    ) : null}
+                  </p>
+                  <span
+                    className={`shrink-0 text-xs px-2 py-0.5 rounded-full ${scoreTone(c.score)}`}
+                  >
+                    {Math.round(c.score * 100)}%
+                  </span>
+                </div>
+                <a
+                  href={c.url}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="mt-0.5 block text-[11px] font-mono text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 truncate"
+                >
+                  {c.url}
+                </a>
+                {c.signals.length > 0 ? (
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {c.signals.map((s) => (
+                      <span
+                        key={s}
+                        className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 dark:bg-sky-950/50 dark:text-sky-200"
+                      >
+                        {s}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <p className="mt-1.5 text-xs text-zinc-600 dark:text-zinc-400">
+                  {c.pdfLinkCount} PDF link{c.pdfLinkCount === 1 ? "" : "s"} ·
+                  scored by {c.scoredBy}
+                </p>
+
+                {c.status === "pending" ? (
+                  <div className="mt-3 flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => decide(c, "approved")}
+                      className="text-xs px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+                    >
+                      Approve as source
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => decide(c, "rejected")}
+                      className="text-xs px-2.5 py-1 rounded-md border border-red-300 dark:border-red-900/60 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                ) : (
+                  <p
+                    className={`mt-2 text-sm ${
+                      c.status === "approved"
+                        ? "text-emerald-700 dark:text-emerald-300"
+                        : "text-red-700 dark:text-red-300"
+                    }`}
+                  >
+                    {c.status === "approved" ? "Approved" : "Rejected"} by{" "}
+                    {c.reviewer}
+                    {c.createdSourceId ? (
+                      <span className="text-zinc-500">
+                        {" "}
+                        · source {c.createdSourceId}
+                      </span>
+                    ) : null}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}

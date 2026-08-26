@@ -74,6 +74,11 @@ def init_db() -> None:
         CrawlSourceTable,
     )
     from app.models.dataset import DatasetTable  # noqa: F401
+    from app.models.institution import (  # noqa: F401
+        DiscoveryRunTable,
+        InstitutionTable,
+        SourceCandidateTable,
+    )
     from app.models.finetune import FineTuneRunTable  # noqa: F401
     from app.models.run import RunTable  # noqa: F401
     from app.models.task import TaskTable  # noqa: F401

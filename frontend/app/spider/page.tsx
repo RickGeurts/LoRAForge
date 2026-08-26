@@ -70,7 +70,15 @@ export default async function SpiderPage() {
             <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
               Sources
             </h2>
-            <CrawlSourceForm />
+            <div className="flex items-center gap-2">
+              <Link
+                href="/spider/discovery"
+                className="text-sm px-3 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors"
+              >
+                Discover sources
+              </Link>
+              <CrawlSourceForm />
+            </div>
           </div>
 
           {sources.length === 0 ? (

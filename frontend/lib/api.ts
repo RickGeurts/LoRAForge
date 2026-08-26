@@ -387,6 +387,64 @@ export type CandidateDecision = {
   note?: string;
 };
 
+// ---- source discovery -----------------------------------------------------
+
+export type Institution = {
+  id: string;
+  name: string;
+  country: string;
+  lei: string | null;
+  domain: string | null;
+  seedUrl: string | null;
+  sourceId: string | null;
+  notes: string;
+  createdAt: string;
+};
+
+export type DiscoveryRun = {
+  id: string;
+  status: CrawlStatus;
+  progress: number;
+  institutionsTotal: number;
+  institutionsDone: number;
+  pagesVisited: number;
+  candidatesFound: number;
+  stopRequested: boolean;
+  events: CrawlEvent[];
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+};
+
+export type SourceCandidate = {
+  id: string;
+  discoveryRunId: string;
+  institutionId: string;
+  institutionName: string;
+  url: string;
+  title: string;
+  score: number;
+  reasoning: string;
+  scoredBy: string;
+  signals: string[];
+  pdfLinkCount: number;
+  textSnippet: string;
+  status: CandidateStatus;
+  reviewer: string | null;
+  decisionNote: string;
+  decidedAt: string | null;
+  createdSourceId: string | null;
+  foundAt: string;
+};
+
+export type SourceCandidateDecision = {
+  decision: "approved" | "rejected";
+  reviewer?: string;
+  note?: string;
+  maxDepth?: number;
+  maxPages?: number;
+};
+
 export type OllamaStatus = {
   reachable: boolean;
   baseUrl: string;
@@ -444,6 +502,44 @@ export const api = {
     request<Run>(`/runs/${id}/review`, json(payload)),
   artifactUrl: (runId: string, nodeId: string) =>
     `${API_BASE_URL}/runs/${runId}/artifacts/${nodeId}`,
+
+  institutions: (resolved?: boolean) =>
+    request<Institution[]>(
+      `/discovery/institutions${resolved === undefined ? "" : `?resolved=${resolved}`}`,
+    ),
+  importInstitutions: (text: string, defaultCountry = "") =>
+    request<Institution[]>(
+      "/discovery/institutions/import",
+      json({ text, defaultCountry }),
+    ),
+  deleteInstitution: (id: string) =>
+    requestVoid(`/discovery/institutions/${id}`, { method: "DELETE" }),
+
+  discoveryRuns: () => request<DiscoveryRun[]>("/discovery/runs"),
+  discoveryRun: (id: string) => request<DiscoveryRun>(`/discovery/runs/${id}`),
+  startDiscovery: (payload: {
+    institutionIds?: string[];
+    maxPagesPerSite?: number;
+    maxDepth?: number;
+    relevanceFloor?: number;
+  }) => request<DiscoveryRun>("/discovery/runs", json(payload)),
+  stopDiscovery: (id: string) =>
+    request<DiscoveryRun>(`/discovery/runs/${id}/stop`, { method: "POST" }),
+  deleteDiscoveryRun: (id: string) =>
+    requestVoid(`/discovery/runs/${id}`, { method: "DELETE" }),
+
+  sourceCandidates: (params?: { runId?: string; status?: CandidateStatus }) => {
+    const query = new URLSearchParams();
+    if (params?.runId) query.set("runId", params.runId);
+    if (params?.status) query.set("status", params.status);
+    const suffix = query.toString() ? `?${query}` : "";
+    return request<SourceCandidate[]>(`/discovery/candidates${suffix}`);
+  },
+  decideSourceCandidate: (id: string, payload: SourceCandidateDecision) =>
+    request<SourceCandidate>(
+      `/discovery/candidates/${id}/decision`,
+      json(payload),
+    ),
 
   crawlSources: () => request<CrawlSource[]>("/crawl/sources"),
   createCrawlSource: (payload: CrawlSourceCreate) =>

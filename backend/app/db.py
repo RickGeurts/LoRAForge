@@ -34,6 +34,10 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
     "adapter": {"weights_path": "TEXT DEFAULT NULL"},
     "crawl_source": {"relevance_floor": "REAL DEFAULT 0.25"},
     "crawl_candidate": {"instrument_classes": "JSON DEFAULT '[]'"},
+    "source_candidate": {
+        "superseded_by_url": "TEXT DEFAULT NULL",
+        "supplied_by_reviewer": "BOOLEAN DEFAULT 0",
+    },
     "task": {
         "kind": "TEXT DEFAULT 'generator'",
         "labels": "JSON DEFAULT '[]'",

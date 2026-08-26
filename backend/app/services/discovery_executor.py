@@ -158,6 +158,38 @@ def _start_urls(institution: Any) -> list[str]:
     return urls
 
 
+def fetch_and_score_page(
+    url: str, *, adapter: Any | None = None, task: Any | None = None
+) -> tuple[Any | None, Any | None]:
+    """Fetch one page and score it, reusing the spider's guarantees.
+
+    A one-page, zero-depth crawl rather than a bare HTTP call, so an
+    analyst-supplied URL still goes through robots.txt, the private-
+    address refusal, and the politeness delay — a correction shouldn't be
+    a way around the containment rules.
+    """
+    from urllib.parse import urlparse
+
+    host = normalise_domain(urlparse(url).netloc)
+    if not host:
+        return None, None
+
+    captured: list[FetchedPage] = []
+    spider = Spider(
+        root_url=url,
+        limits=CrawlLimits(
+            allowed_domains=[host], max_depth=0, max_pages=1, delay_seconds=0.5
+        ),
+        on_page=captured.append,
+    )
+    for _ in spider.crawl():
+        pass
+    if not captured:
+        return None, None
+    page = captured[0]
+    return page, ir_page_scorer.score_page(page, adapter=adapter, task=task)
+
+
 def execute_discovery(
     run_id: str,
     institution_ids: list[str],

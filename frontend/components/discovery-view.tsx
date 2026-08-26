@@ -45,6 +45,9 @@ export function DiscoveryView({
   const [message, setMessage] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // Per-candidate corrections: the reviewer knows a better page than the
+  // one proposed, and supplying it teaches more than a bare rejection.
+  const [alternatives, setAlternatives] = useState<Record<string, string>>({});
 
   const live = run?.status === "queued" || run?.status === "running";
 
@@ -186,6 +189,7 @@ export function DiscoveryView({
   const decide = async (
     candidate: SourceCandidate,
     decision: "approved" | "rejected",
+    alternativeUrl?: string,
   ) => {
     const who = reviewer.trim();
     if (!who) {
@@ -198,12 +202,18 @@ export function DiscoveryView({
       const updated = await api.decideSourceCandidate(candidate.id, {
         decision,
         reviewer: who,
+        alternativeUrl: alternativeUrl?.trim() || undefined,
       });
       setMessage(
-        decision === "approved"
-          ? `Registered ${updated.institutionName} as a crawl source.`
-          : `Rejected ${updated.url}.`,
+        alternativeUrl
+          ? `Using ${updated.url} instead (scored ${Math.round(
+              updated.score * 100,
+            )}%). Both pages went to training data — the rejected one as a negative, this one as the positive.`
+          : decision === "approved"
+            ? `Registered ${updated.institutionName} as a crawl source.`
+            : `Rejected ${updated.url}.`,
       );
+      setAlternatives((prev) => ({ ...prev, [candidate.id]: "" }));
       await refresh();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "Could not save.");
@@ -483,23 +493,46 @@ export function DiscoveryView({
                 </p>
 
                 {c.status === "pending" ? (
-                  <div className="mt-3 flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => decide(c, "approved")}
-                      className="text-xs px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
-                    >
-                      Approve as source
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => decide(c, "rejected")}
-                      className="text-xs px-2.5 py-1 rounded-md border border-red-300 dark:border-red-900/60 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
-                    >
-                      Reject
-                    </button>
+                  <div className="mt-3 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => decide(c, "approved")}
+                        className="text-xs px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+                      >
+                        Approve as source
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => decide(c, "rejected")}
+                        className="text-xs px-2.5 py-1 rounded-md border border-red-300 dark:border-red-900/60 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={alternatives[c.id] ?? ""}
+                        onChange={(e) =>
+                          setAlternatives((prev) => ({
+                            ...prev,
+                            [c.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Know a better page for this bank? paste its URL"
+                        className="flex-1 min-w-40 rounded-md border border-sky-300 dark:border-sky-900/60 bg-white dark:bg-zinc-950 px-2 py-1 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={busy || !(alternatives[c.id] ?? "").trim()}
+                        onClick={() => decide(c, "rejected", alternatives[c.id])}
+                        className="shrink-0 text-xs px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50"
+                      >
+                        Use this instead
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <p
@@ -511,6 +544,16 @@ export function DiscoveryView({
                   >
                     {c.status === "approved" ? "Approved" : "Rejected"} by{" "}
                     {c.reviewer}
+                    {c.supersededByUrl ? (
+                      <span className="block text-[11px] text-sky-700 dark:text-sky-300 mt-0.5">
+                        replaced with {c.supersededByUrl}
+                      </span>
+                    ) : null}
+                    {c.suppliedByReviewer ? (
+                      <span className="block text-[11px] text-sky-700 dark:text-sky-300 mt-0.5">
+                        supplied by the reviewer
+                      </span>
+                    ) : null}
                     {c.createdSourceId ? (
                       <span className="text-zinc-500">
                         {" "}

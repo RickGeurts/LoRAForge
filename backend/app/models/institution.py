@@ -127,6 +127,15 @@ class SourceCandidate(BaseModel):
     created_source_id: str | None = PydanticField(
         default=None, alias="createdSourceId"
     )
+    # Set when a reviewer replaced this page with a better one, and on the
+    # replacement pointing back. Keeps the correction legible in the queue
+    # instead of looking like an unexplained reject next to a stray approve.
+    superseded_by_url: str | None = PydanticField(
+        default=None, alias="supersededByUrl"
+    )
+    supplied_by_reviewer: bool = PydanticField(
+        default=False, alias="suppliedByReviewer"
+    )
     found_at: datetime = PydanticField(alias="foundAt")
 
     model_config = {"populate_by_name": True}
@@ -139,6 +148,13 @@ class SourceCandidateDecision(BaseModel):
     # Crawl settings to give the CrawlSource an approval creates.
     max_depth: int = PydanticField(default=3, alias="maxDepth")
     max_pages: int = PydanticField(default=400, alias="maxPages")
+    # A better page the reviewer knows about. When set, the proposed page
+    # is rejected and this one is fetched, scored, and registered in its
+    # place. Worth far more than a plain rejection: it yields a hard
+    # negative and the matching true positive from the same bank.
+    alternative_url: str | None = PydanticField(
+        default=None, alias="alternativeUrl"
+    )
 
     model_config = {"populate_by_name": True}
 
@@ -226,6 +242,8 @@ class SourceCandidateTable(SQLModel, table=True):
     decision_note: str = ""
     decided_at: datetime | None = None
     created_source_id: str | None = None
+    superseded_by_url: str | None = None
+    supplied_by_reviewer: bool = False
     found_at: datetime
 
     def to_api(self) -> SourceCandidate:
@@ -247,6 +265,8 @@ class SourceCandidateTable(SQLModel, table=True):
             decisionNote=self.decision_note or "",
             decidedAt=self.decided_at,
             createdSourceId=self.created_source_id,
+            supersededByUrl=self.superseded_by_url,
+            suppliedByReviewer=bool(self.supplied_by_reviewer),
             foundAt=self.found_at,
         )
 
@@ -258,6 +278,16 @@ def ir_feedback_row(candidate: SourceCandidate) -> dict[str, Any]:
     count, opening text — so the classifier learns from their judgement
     rather than from features they never looked at.
     """
+    if candidate.superseded_by_url:
+        rationale = (
+            f"Reviewer replaced this with a better page: "
+            f"{candidate.superseded_by_url}."
+        )
+    elif candidate.supplied_by_reviewer:
+        rationale = "Supplied by the reviewer as the correct page."
+    else:
+        rationale = ""
+
     return {
         "label": "ir_page" if candidate.status == "approved" else "not_ir_page",
         "excerpt": (
@@ -269,6 +299,7 @@ def ir_feedback_row(candidate: SourceCandidate) -> dict[str, Any]:
             f"{candidate.text_snippet}"
         ),
         "rationale": candidate.decision_note
+        or rationale
         or f"Marked {candidate.status} by {candidate.reviewer or 'analyst'}.",
         "candidateId": candidate.id,
         "sourceUrl": candidate.url,

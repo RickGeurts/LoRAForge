@@ -434,6 +434,8 @@ export type SourceCandidate = {
   decisionNote: string;
   decidedAt: string | null;
   createdSourceId: string | null;
+  supersededByUrl: string | null;
+  suppliedByReviewer: boolean;
   foundAt: string;
 };
 
@@ -443,6 +445,9 @@ export type SourceCandidateDecision = {
   note?: string;
   maxDepth?: number;
   maxPages?: number;
+  // Supply a better page instead: the proposed one is rejected and this
+  // one is fetched, scored, and registered in its place.
+  alternativeUrl?: string;
 };
 
 export type DocumentRow = {
@@ -570,6 +575,24 @@ export const api = {
     const suffix = query.toString() ? `?${query}` : "";
     return request<SourceCandidate[]>(`/discovery/candidates${suffix}`);
   },
+  supplyInstitutionSource: (
+    institutionId: string,
+    payload: {
+      url: string;
+      reviewer: string;
+      note?: string;
+      maxDepth?: number;
+      maxPages?: number;
+    },
+  ) =>
+    request<{
+      sourceId: string;
+      rootUrl: string;
+      scored: boolean;
+      score: number | null;
+      note: string;
+    }>(`/discovery/institutions/${institutionId}/source`, json(payload)),
+
   decideSourceCandidates: (
     candidateIds: string[],
     payload: SourceCandidateDecision,

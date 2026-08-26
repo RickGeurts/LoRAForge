@@ -170,6 +170,114 @@ def import_institutions(
     return created
 
 
+class SuppliedSource(BaseModel):
+    """A source URL the analyst supplies for a bank directly."""
+
+    url: str
+    reviewer: str = "analyst"
+    note: str = ""
+    max_depth: int = PydanticField(default=2, alias="maxDepth")
+    max_pages: int = PydanticField(default=300, alias="maxPages")
+
+    model_config = {"populate_by_name": True}
+
+
+@router.post("/institutions/{institution_id}/source")
+def supply_institution_source(
+    institution_id: str,
+    payload: SuppliedSource,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """Register a source for a bank the sweep couldn't find one for.
+
+    Nine of the EU banks refuse crawlers outright, so discovery will never
+    propose anything for them. This is the way in: the analyst supplies
+    the page. When it can be fetched it is scored and kept as a positive
+    training example; when it can't, the source is still registered and
+    the response says the page went unscored — recording an unverifiable
+    positive would be worse than recording none.
+    """
+    from app.services.discovery_executor import _ir_adapter, fetch_and_score_page
+
+    institution = session.get(InstitutionTable, institution_id)
+    if institution is None:
+        raise HTTPException(status_code=404, detail="Institution not found")
+
+    url = payload.url.strip()
+    if not url.lower().startswith(("http://", "https://")):
+        raise HTTPException(
+            status_code=422, detail="URL must start with http:// or https://"
+        )
+
+    reviewer = payload.reviewer.strip() or "analyst"
+    adapter, task = _ir_adapter()
+    page, score = fetch_and_score_page(url, adapter=adapter, task=task)
+
+    final_url = page.url if page is not None else url
+    host = normalise_domain(urlparse(final_url).netloc)
+    if not host:
+        raise HTTPException(status_code=422, detail="Could not derive a host.")
+
+    source = CrawlSource(
+        id=f"src_{uuid.uuid4().hex[:10]}",
+        name=institution.name,
+        rootUrl=final_url,
+        allowedDomains=[host],
+        maxDepth=max(0, min(6, payload.max_depth)),
+        maxPages=max(1, min(2000, payload.max_pages)),
+        delaySeconds=1.0,
+        relevanceFloor=0.25,
+        enabled=True,
+        notes=f"Supplied directly by {reviewer}. {payload.note}".strip(),
+        createdAt=datetime.now(timezone.utc),
+    )
+    session.add(CrawlSourceTable.from_api(source))
+    institution.source_id = source.id
+    session.add(institution)
+
+    trained = False
+    if page is not None and score is not None:
+        candidate = SourceCandidateTable(
+            id=f"srcc_{uuid.uuid4().hex[:12]}",
+            discovery_run_id="supplied",
+            institution_id=institution.id,
+            institution_name=institution.name,
+            url=page.url,
+            title=page.title,
+            score=score.value,
+            reasoning=score.reasoning,
+            scored_by=score.scored_by,
+            signals=score.signals,
+            pdf_link_count=len(page.pdf_links()),
+            text_snippet=page.text[:1200],
+            status="approved",
+            reviewer=reviewer,
+            decision_note=payload.note.strip(),
+            decided_at=datetime.now(timezone.utc),
+            created_source_id=source.id,
+            supplied_by_reviewer=True,
+            found_at=datetime.now(timezone.utc),
+        )
+        session.add(candidate)
+        _append_ir_feedback(session, candidate.to_api())
+        trained = True
+
+    session.commit()
+    return {
+        "sourceId": source.id,
+        "rootUrl": final_url,
+        "scored": trained,
+        "score": score.value if score is not None else None,
+        "note": (
+            "Page fetched, scored, and kept as a training example."
+            if trained
+            else "Source registered, but the page could not be fetched, so it "
+            "was not added as a training example. The document crawler may "
+            "hit the same block."
+        ),
+    }
+
+
 @router.delete(
     "/institutions/{institution_id}", status_code=status.HTTP_204_NO_CONTENT
 )
@@ -551,11 +659,25 @@ def decide_source_candidate(
     if row is None:
         raise HTTPException(status_code=404, detail="Candidate not found")
 
+    reviewer = payload.reviewer.strip() or "analyst"
+    alternative = (payload.alternative_url or "").strip()
+
+    if alternative:
+        return _supersede_with(
+            session,
+            row,
+            alternative_url=alternative,
+            reviewer=reviewer,
+            note=payload.note.strip(),
+            max_depth=payload.max_depth,
+            max_pages=payload.max_pages,
+        )
+
     _apply_source_decision(
         session,
         row,
         decision=payload.decision,
-        reviewer=payload.reviewer.strip() or "analyst",
+        reviewer=reviewer,
         note=payload.note.strip(),
         max_depth=payload.max_depth,
         max_pages=payload.max_pages,
@@ -563,3 +685,102 @@ def decide_source_candidate(
     session.commit()
     session.refresh(row)
     return row.to_api()
+
+
+def _supersede_with(
+    session: Session,
+    row: SourceCandidateTable,
+    *,
+    alternative_url: str,
+    reviewer: str,
+    note: str,
+    max_depth: int,
+    max_pages: int,
+) -> SourceCandidate:
+    """Replace a proposed page with one the reviewer knows is better.
+
+    The correction is worth more than either verdict alone: the proposed
+    page becomes a hard negative and the supplied page becomes the
+    matching positive, from the same bank, judged by the same person.
+    Both are fetched and scored the same way, so the classifier sees real
+    features on both sides rather than a bare URL.
+    """
+    from app.services.discovery_executor import _ir_adapter, fetch_and_score_page
+
+    if not alternative_url.lower().startswith(("http://", "https://")):
+        raise HTTPException(
+            status_code=422,
+            detail="The alternative link must start with http:// or https://",
+        )
+
+    adapter, task = _ir_adapter()
+    page, score = fetch_and_score_page(alternative_url, adapter=adapter, task=task)
+    if page is None or score is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Could not read {alternative_url} — it may block crawlers, "
+                "be disallowed by robots.txt, or not be HTML. The candidate "
+                "was left undecided."
+            ),
+        )
+
+    host = normalise_domain(urlparse(page.url).netloc)
+    source = CrawlSource(
+        id=f"src_{uuid.uuid4().hex[:10]}",
+        name=row.institution_name,
+        rootUrl=page.url,
+        allowedDomains=[host],
+        maxDepth=max(0, min(6, max_depth)),
+        maxPages=max(1, min(2000, max_pages)),
+        delaySeconds=1.0,
+        relevanceFloor=0.25,
+        enabled=True,
+        notes=f"Supplied by {reviewer} in place of {row.url}.",
+        createdAt=datetime.now(timezone.utc),
+    )
+    session.add(CrawlSourceTable.from_api(source))
+
+    # The replacement, recorded as a real candidate so it carries the same
+    # evidence any other approved page would.
+    replacement = SourceCandidateTable(
+        id=f"srcc_{uuid.uuid4().hex[:12]}",
+        discovery_run_id=row.discovery_run_id,
+        institution_id=row.institution_id,
+        institution_name=row.institution_name,
+        url=page.url,
+        title=page.title,
+        score=score.value,
+        reasoning=score.reasoning,
+        scored_by=score.scored_by,
+        signals=score.signals,
+        pdf_link_count=len(page.pdf_links()),
+        text_snippet=page.text[:1200],
+        status="approved",
+        reviewer=reviewer,
+        decision_note=note,
+        decided_at=datetime.now(timezone.utc),
+        created_source_id=source.id,
+        supplied_by_reviewer=True,
+        found_at=datetime.now(timezone.utc),
+    )
+    session.add(replacement)
+
+    # The page the agent proposed: rejected, and pointed at its successor.
+    row.status = "rejected"
+    row.reviewer = reviewer
+    row.decision_note = note
+    row.decided_at = datetime.now(timezone.utc)
+    row.superseded_by_url = page.url
+    session.add(row)
+
+    institution = session.get(InstitutionTable, row.institution_id)
+    if institution is not None:
+        institution.source_id = source.id
+        session.add(institution)
+
+    _append_ir_feedback(session, row.to_api())
+    _append_ir_feedback(session, replacement.to_api())
+    session.commit()
+    session.refresh(replacement)
+    return replacement.to_api()

@@ -445,6 +445,41 @@ export type SourceCandidateDecision = {
   maxPages?: number;
 };
 
+export type DocumentRow = {
+  id: string;
+  filename: string;
+  url: string;
+  sourceId: string;
+  sourceName: string;
+  score: number;
+  pageCount: number | null;
+  byteSize: number;
+  instrumentClasses: string[];
+  reasoning: string;
+  status: CandidateStatus;
+  reviewer: string | null;
+  storedPath: string | null;
+};
+
+export type DocumentPage = {
+  total: number;
+  counts: Record<string, number>;
+  instruments: Record<string, number>;
+  sources: Array<{ id: string; name: string }>;
+  items: DocumentRow[];
+};
+
+export type DocumentQuery = {
+  status?: string;
+  sourceId?: string;
+  instrument?: string;
+  minScore?: number;
+  maxScore?: number;
+  q?: string;
+  limit?: number;
+  offset?: number;
+};
+
 export type OllamaStatus = {
   reachable: boolean;
   baseUrl: string;
@@ -538,6 +573,27 @@ export const api = {
   decideSourceCandidate: (id: string, payload: SourceCandidateDecision) =>
     request<SourceCandidate>(
       `/discovery/candidates/${id}/decision`,
+      json(payload),
+    ),
+
+  documents: (params: DocumentQuery = {}) => {
+    const query = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== "") query.set(k, String(v));
+    }
+    const suffix = query.toString() ? `?${query}` : "";
+    return request<DocumentPage>(`/crawl/documents${suffix}`);
+  },
+  decideDocuments: (payload: {
+    decision: "approved" | "rejected";
+    reviewer: string;
+    note?: string;
+    ids?: string[];
+    filter?: Omit<DocumentQuery, "limit" | "offset">;
+    expectedCount?: number;
+  }) =>
+    request<{ decided: number; decision: string }>(
+      "/crawl/documents/decide",
       json(payload),
     ),
 

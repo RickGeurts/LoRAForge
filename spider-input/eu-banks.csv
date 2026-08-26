@@ -1,0 +1,69 @@
+# EU / EEA bank universe for source discovery — name,country,domain
+# Domains are the group's primary website; the discovery sweep navigates
+# each site to locate its debt-investor page. Wrong or redirecting
+# domains simply yield no candidates, which shows up in the sweep log.
+ABN AMRO Bank N.V.,NL,abnamro.com
+de Volksbank N.V.,NL,devolksbank.nl
+NIBC Bank N.V.,NL,nibc.com
+BNG Bank N.V.,NL,bngbank.nl
+Nederlandse Waterschapsbank N.V.,NL,nwbbank.com
+Achmea Bank N.V.,NL,achmea.nl
+Deutsche Bank AG,DE,db.com
+Commerzbank AG,DE,commerzbank.com
+DZ Bank AG,DE,dzbank.de
+Landesbank Baden-Wuerttemberg,DE,lbbw.de
+BayernLB,DE,bayernlb.de
+Landesbank Hessen-Thueringen (Helaba),DE,helaba.de
+Norddeutsche Landesbank,DE,nordlb.de
+Aareal Bank AG,DE,aareal-bank.com
+Hamburg Commercial Bank AG,DE,hcob-bank.com
+Deutsche Pfandbriefbank AG,DE,pfandbriefbank.com
+BNP Paribas SA,FR,bnpparibas.com
+Societe Generale SA,FR,societegenerale.com
+Credit Agricole SA,FR,credit-agricole.com
+Groupe BPCE,FR,groupebpce.com
+La Banque Postale,FR,labanquepostale.com
+Credit Mutuel,FR,creditmutuel.fr
+Banco Santander SA,ES,santander.com
+BBVA SA,ES,bbva.com
+CaixaBank SA,ES,caixabank.com
+Banco Sabadell SA,ES,grupbancsabadell.com
+Bankinter SA,ES,bankinter.com
+Unicaja Banco SA,ES,unicajabanco.com
+UniCredit SpA,IT,unicreditgroup.eu
+Intesa Sanpaolo SpA,IT,intesasanpaolo.com
+Banco BPM SpA,IT,bancobpm.it
+BPER Banca SpA,IT,bper.it
+Banca Monte dei Paschi di Siena,IT,gruppomps.it
+Mediobanca SpA,IT,mediobanca.com
+KBC Group NV,BE,kbc.com
+Belfius Bank NV,BE,belfius.be
+Argenta Spaarbank NV,BE,argenta.be
+Erste Group Bank AG,AT,erstegroup.com
+Raiffeisen Bank International AG,AT,rbinternational.com
+BAWAG Group AG,AT,bawaggroup.com
+AIB Group plc,IE,aib.ie
+Bank of Ireland Group plc,IE,bankofireland.com
+Permanent TSB Group Holdings plc,IE,permanenttsbgroup.ie
+Caixa Geral de Depositos,PT,cgd.pt
+Banco Comercial Portugues,PT,millenniumbcp.pt
+Novo Banco SA,PT,novobanco.pt
+Nordea Bank Abp,FI,nordea.com
+OP Financial Group,FI,op.fi
+Municipality Finance plc,FI,munifin.fi
+Danske Bank A/S,DK,danskebank.com
+Jyske Bank A/S,DK,jyskebank.dk
+Nykredit Realkredit A/S,DK,nykredit.com
+Skandinaviska Enskilda Banken AB,SE,sebgroup.com
+Swedbank AB,SE,swedbank.com
+Svenska Handelsbanken AB,SE,handelsbanken.com
+PKO Bank Polski SA,PL,pkobp.pl
+Bank Pekao SA,PL,pekao.com.pl
+mBank SA,PL,mbank.pl
+Alpha Services and Holdings,GR,alphaholdings.gr
+National Bank of Greece SA,GR,nbg.gr
+Eurobank Ergasias Services and Holdings,GR,eurobankholdings.gr
+Piraeus Financial Holdings,GR,piraeusholdings.gr
+Banque Internationale a Luxembourg,LU,bil.com
+Komercni banka a.s.,CZ,kb.cz
+OTP Bank Nyrt.,HU,otpbank.hu

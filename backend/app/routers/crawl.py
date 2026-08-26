@@ -11,8 +11,12 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from pydantic import BaseModel
+from pydantic import Field as PydanticField
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.db import engine, get_session
@@ -294,6 +298,210 @@ def list_candidates(
     return sorted(
         (row.to_api() for row in rows), key=lambda c: c.score, reverse=True
     )
+
+
+class DocumentFilter(BaseModel):
+    """Filter over the whole document library, across every crawl."""
+
+    status: str | None = None
+    source_id: str | None = PydanticField(default=None, alias="sourceId")
+    instrument: str | None = None
+    min_score: float | None = PydanticField(default=None, alias="minScore")
+    max_score: float | None = PydanticField(default=None, alias="maxScore")
+    q: str | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+class BulkDocumentDecision(BaseModel):
+    """Decide many documents at once — by explicit ids, or by filter.
+
+    The filter form is what makes reviewing at volume tractable: "reject
+    everything under 40% from this bank" is one call, not four hundred.
+    `expectedCount` is a safety interlock — the client sends the count it
+    showed the reviewer, and the server refuses if reality has moved.
+    """
+
+    decision: Literal["approved", "rejected"]
+    reviewer: str = "analyst"
+    note: str = ""
+    ids: list[str] = PydanticField(default_factory=list)
+    filter: DocumentFilter | None = None
+    expected_count: int | None = PydanticField(
+        default=None, alias="expectedCount"
+    )
+
+    model_config = {"populate_by_name": True}
+
+
+def _apply_filter(query, f: DocumentFilter | None):
+    if f is None:
+        return query
+    if f.status:
+        query = query.where(CandidateTable.status == f.status)
+    if f.source_id:
+        query = query.where(CandidateTable.source_id == f.source_id)
+    if f.min_score is not None:
+        query = query.where(CandidateTable.score >= f.min_score)
+    if f.max_score is not None:
+        query = query.where(CandidateTable.score <= f.max_score)
+    if f.q:
+        like = f"%{f.q.lower()}%"
+        query = query.where(
+            func.lower(CandidateTable.filename).like(like)
+            | func.lower(CandidateTable.url).like(like)
+        )
+    return query
+
+
+@router.get("/documents")
+def list_documents(
+    status: str | None = None,
+    sourceId: str | None = None,
+    instrument: str | None = None,
+    minScore: float | None = None,
+    maxScore: float | None = None,
+    q: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    """The document library: every candidate from every crawl.
+
+    Paginated and stripped of the text snippet, because a thousand rows
+    each carrying 1.5KB of extracted prose is a slow page for no benefit
+    — the snippet is fetched per document when a reviewer opens one.
+    """
+    f = DocumentFilter(
+        status=status,
+        sourceId=sourceId,
+        instrument=instrument,
+        minScore=minScore,
+        maxScore=maxScore,
+        q=q,
+    )
+    rows = session.exec(_apply_filter(select(CandidateTable), f)).all()
+
+    # Instrument classes live in a JSON column, so filter in Python.
+    if instrument:
+        rows = [r for r in rows if instrument in (r.instrument_classes or [])]
+
+    source_names = {
+        s.id: s.name for s in session.exec(select(CrawlSourceTable)).all()
+    }
+    all_status_rows = session.exec(select(CandidateTable)).all()
+    counts: dict[str, int] = {}
+    for r in all_status_rows:
+        counts[r.status] = counts.get(r.status, 0) + 1
+
+    instruments: dict[str, int] = {}
+    for r in all_status_rows:
+        for cls in r.instrument_classes or []:
+            instruments[cls] = instruments.get(cls, 0) + 1
+
+    rows.sort(key=lambda r: (-r.score, r.filename))
+    page = rows[offset : offset + max(1, min(500, limit))]
+
+    return {
+        "total": len(rows),
+        "counts": counts,
+        "instruments": instruments,
+        "sources": [
+            {"id": sid, "name": name} for sid, name in sorted(
+                source_names.items(), key=lambda kv: kv[1].lower()
+            )
+        ],
+        "items": [
+            {
+                "id": r.id,
+                "filename": r.filename,
+                "url": r.url,
+                "sourceId": r.source_id,
+                "sourceName": source_names.get(r.source_id, "—"),
+                "score": r.score,
+                "pageCount": r.page_count,
+                "byteSize": r.byte_size,
+                "instrumentClasses": list(r.instrument_classes or []),
+                "reasoning": (r.reasoning or "")[:180],
+                "status": r.status,
+                "reviewer": r.reviewer,
+                "storedPath": r.stored_path,
+            }
+            for r in page
+        ],
+    }
+
+
+@router.get(
+    "/candidates/{candidate_id}",
+    response_model=Candidate,
+    response_model_by_alias=True,
+)
+def get_candidate(
+    candidate_id: str, session: Session = Depends(get_session)
+) -> Candidate:
+    row = session.get(CandidateTable, candidate_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Candidate not found")
+    return row.to_api()
+
+
+@router.post("/documents/decide")
+def decide_documents(
+    payload: BulkDocumentDecision, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """Apply one verdict to many documents.
+
+    Approved documents are promoted into the library and every decision
+    is written to the feedback dataset, exactly as for a single verdict —
+    reviewing in bulk must not produce weaker training data than
+    reviewing one at a time.
+    """
+    if payload.ids:
+        rows = [
+            r
+            for r in (session.get(CandidateTable, i) for i in payload.ids)
+            if r is not None
+        ]
+    elif payload.filter is not None:
+        rows = list(
+            session.exec(_apply_filter(select(CandidateTable), payload.filter)).all()
+        )
+        if payload.filter.instrument:
+            rows = [
+                r
+                for r in rows
+                if payload.filter.instrument in (r.instrument_classes or [])
+            ]
+    else:
+        raise HTTPException(
+            status_code=422, detail="Supply either ids or a filter."
+        )
+
+    if not rows:
+        raise HTTPException(status_code=404, detail="Nothing matched.")
+
+    if payload.expected_count is not None and payload.expected_count != len(rows):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Refusing: the filter now matches {len(rows)} document(s), "
+                f"not the {payload.expected_count} you were shown. Refresh "
+                "and try again."
+            ),
+        )
+
+    reviewer = payload.reviewer.strip() or "analyst"
+    for row in rows:
+        _record_decision(
+            session,
+            row,
+            decision=payload.decision,
+            reviewer=reviewer,
+            note=payload.note.strip(),
+        )
+    session.commit()
+    return {"decided": len(rows), "decision": payload.decision}
 
 
 @router.post("/candidates/rescore")

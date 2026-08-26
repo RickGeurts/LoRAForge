@@ -52,6 +52,13 @@ LIBRARY_ROOT = (
 # JSON column stays small on a long crawl.
 _MAX_EVENTS = 300
 
+# Cached bytes are what make "Open PDF" and re-scoring work, but at EU
+# scale caching everything is untenable — one bank cost 300MB of code-of-
+# conduct PDFs. Documents scoring far below the floor are dropped after
+# scoring; near-misses are kept so a false negative stays recoverable and
+# re-scorable when the taxonomy improves.
+_CACHE_KEEP_RATIO = 0.5
+
 
 def _append_event(
     run_id: str,
@@ -274,6 +281,20 @@ def execute_crawl(run_id: str) -> None:
             # negative can be found and rescued — silently dropping
             # documents would make the queue untrustworthy.
             below_floor = score.value < source.relevance_floor
+            # Well below the floor: keep the metadata, drop the bytes.
+            # Done before the row is written so cache_path never records a
+            # file that isn't there.
+            if (
+                below_floor
+                and cache_path is not None
+                and score.value < source.relevance_floor * _CACHE_KEEP_RATIO
+            ):
+                try:
+                    cache_path.unlink()
+                except OSError:
+                    pass
+                cache_path = None  # type: ignore[assignment]
+
             candidate = Candidate(
                 id=f"cand_{uuid.uuid4().hex[:12]}",
                 runId=run_id,

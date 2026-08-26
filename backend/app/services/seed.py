@@ -273,6 +273,30 @@ def _seed_tasks() -> list[Task]:
             updatedAt=_SEED_TS,
         ),
         Task(
+            id="spider_relevance",
+            name="Document Relevance (Spider)",
+            description=(
+                "Decides whether a document the spider found is a debt "
+                "prospectus or offering document relevant to bank resolution. "
+                "Train this on your accept/reject decisions in the crawl "
+                "review queue to pre-sort future crawls."
+            ),
+            promptTemplate=(
+                "Is the following document a debt securities prospectus or "
+                "offering document relevant to bank resolution (MREL, AT1, "
+                "Tier 2, subordinated notes)? Answer 'relevant' or "
+                "'not_relevant'.\n\n{document}"
+            ),
+            expectedOutput="One of: relevant, not_relevant",
+            nodeGroup="ai",
+            defaultBaseModel="llama3.1:8b",
+            kind="classifier",
+            labels=["relevant", "not_relevant"],
+            builtin=True,
+            createdAt=_SEED_TS,
+            updatedAt=_SEED_TS,
+        ),
+        Task(
             id="other",
             name="Other",
             description=(

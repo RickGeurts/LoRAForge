@@ -11,6 +11,7 @@ import {
   Database,
   GraduationCap,
   PlayCircle,
+  Radar,
   Settings,
 } from "lucide-react";
 
@@ -21,6 +22,7 @@ const NAV = [
   { href: "/workflows", label: "Workflows", icon: Workflow },
   { href: "/adapters", label: "Adapters", icon: Boxes },
   { href: "/datasets", label: "Datasets", icon: Database },
+  { href: "/spider", label: "Spider", icon: Radar },
   { href: "/finetune", label: "Fine-tune", icon: GraduationCap },
   { href: "/runs", label: "Runs", icon: PlayCircle },
   { href: "/settings", label: "Settings", icon: Settings },

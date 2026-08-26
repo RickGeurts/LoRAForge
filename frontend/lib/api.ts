@@ -289,6 +289,96 @@ export type Task = {
   updatedAt: string;
 };
 
+// ---- spider / crawl -------------------------------------------------------
+
+export type CrawlStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "stopped";
+
+export type CandidateStatus = "pending" | "approved" | "rejected";
+
+export type CrawlSource = {
+  id: string;
+  name: string;
+  rootUrl: string;
+  allowedDomains: string[];
+  maxDepth: number;
+  maxPages: number;
+  delaySeconds: number;
+  enabled: boolean;
+  notes: string;
+  createdAt: string;
+};
+
+export type CrawlSourceCreate = {
+  name: string;
+  rootUrl: string;
+  allowedDomains?: string[];
+  maxDepth?: number;
+  maxPages?: number;
+  delaySeconds?: number;
+  enabled?: boolean;
+  notes?: string;
+};
+
+export type CrawlEvent = {
+  at: string;
+  kind: string;
+  message: string;
+  url: string | null;
+};
+
+export type CrawlRun = {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  status: CrawlStatus;
+  progress: number;
+  pagesVisited: number;
+  pagesQueued: number;
+  candidatesFound: number;
+  bytesDownloaded: number;
+  stopRequested: boolean;
+  events: CrawlEvent[];
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+};
+
+export type Candidate = {
+  id: string;
+  runId: string;
+  sourceId: string;
+  url: string;
+  filename: string;
+  contentHash: string;
+  byteSize: number;
+  contentType: string;
+  httpStatus: number;
+  referrer: string | null;
+  title: string;
+  textSnippet: string;
+  pageCount: number | null;
+  score: number;
+  reasoning: string;
+  scoredBy: string;
+  status: CandidateStatus;
+  reviewer: string | null;
+  decisionNote: string;
+  decidedAt: string | null;
+  storedPath: string | null;
+  fetchedAt: string;
+};
+
+export type CandidateDecision = {
+  decision: "approved" | "rejected";
+  reviewer?: string;
+  note?: string;
+};
+
 export type OllamaStatus = {
   reachable: boolean;
   baseUrl: string;
@@ -346,6 +436,41 @@ export const api = {
     request<Run>(`/runs/${id}/review`, json(payload)),
   artifactUrl: (runId: string, nodeId: string) =>
     `${API_BASE_URL}/runs/${runId}/artifacts/${nodeId}`,
+
+  crawlSources: () => request<CrawlSource[]>("/crawl/sources"),
+  createCrawlSource: (payload: CrawlSourceCreate) =>
+    request<CrawlSource>("/crawl/sources", json(payload)),
+  deleteCrawlSource: (id: string) =>
+    requestVoid(`/crawl/sources/${id}`, { method: "DELETE" }),
+
+  crawlRuns: () => request<CrawlRun[]>("/crawl/runs"),
+  crawlRun: (id: string) => request<CrawlRun>(`/crawl/runs/${id}`),
+  startCrawl: (sourceId: string) =>
+    request<CrawlRun>("/crawl/runs", json({ sourceId })),
+  stopCrawl: (id: string) =>
+    request<CrawlRun>(`/crawl/runs/${id}/stop`, { method: "POST" }),
+  deleteCrawlRun: (id: string) =>
+    requestVoid(`/crawl/runs/${id}`, { method: "DELETE" }),
+
+  candidates: (params?: { runId?: string; status?: CandidateStatus }) => {
+    const query = new URLSearchParams();
+    if (params?.runId) query.set("runId", params.runId);
+    if (params?.status) query.set("status", params.status);
+    const suffix = query.toString() ? `?${query}` : "";
+    return request<Candidate[]>(`/crawl/candidates${suffix}`);
+  },
+  decideCandidate: (id: string, payload: CandidateDecision) =>
+    request<Candidate>(`/crawl/candidates/${id}/decision`, json(payload)),
+  decideCandidates: (
+    candidateIds: string[],
+    payload: CandidateDecision,
+  ) =>
+    request<Candidate[]>(
+      "/crawl/candidates/decisions",
+      json({ candidateIds, ...payload }),
+    ),
+  candidateDownloadUrl: (id: string) =>
+    `${API_BASE_URL}/crawl/candidates/${id}/download`,
 
   datasets: () => request<Dataset[]>("/datasets"),
   dataset: (id: string) => request<Dataset>(`/datasets/${id}`),

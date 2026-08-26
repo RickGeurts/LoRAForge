@@ -4,6 +4,7 @@ import { CrawlSourceForm } from "@/components/crawl-source-form";
 import {
   CrawlLaunchButton,
   DeleteSourceButton,
+  EditSourceButton,
 } from "@/components/crawl-launch-button";
 import { PageHeader } from "@/components/page-header";
 import { api, type CrawlRun } from "@/lib/api";
@@ -90,6 +91,7 @@ export default async function SpiderPage() {
                     </p>
                     <div className="flex items-center gap-2 shrink-0">
                       <CrawlLaunchButton sourceId={s.id} sourceName={s.name} />
+                      <EditSourceButton source={s} />
                       <DeleteSourceButton
                         sourceId={s.id}
                         sourceName={s.name}

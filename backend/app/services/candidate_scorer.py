@@ -133,7 +133,29 @@ _EXCLUDED_KINDS: list[tuple[str, str, float]] = [
         0.03,
     ),
     ("Key information document", r"key information document|\bkid\b|priips", 0.04),
+    (
+        "Governance record",
+        r"\bminutes\b|notulen|general meeting|\begm\b|\bagm\b|\bdrhm\b|"
+        r"convocation|voting results|depositary receipt holders",
+        0.03,
+    ),
+    (
+        "Marketing material",
+        r"brochure|newsletter|leaflet|customer information",
+        0.03,
+    ),
 ]
+
+# A prospectus-family document that never names an MREL instrument is
+# usually an equity/DR listing prospectus, or a document merely citing
+# one. Not disqualifying — a human may still want it — but it shouldn't
+# outrank a securities note that names Tier 2 on its first page.
+_NO_INSTRUMENT_PENALTY = 0.18
+# Body-only classification is weaker evidence than the document's own
+# name, so it is capped: EGM minutes that mention "base prospectus" must
+# not score like a base prospectus.
+_BODY_KIND_CAP = 0.45
+_BODY_FRONT_MATTER_CHARS = 800
 
 # A prospectus-family document this short is almost certainly a notice —
 # but only for kinds that are long by nature. Final terms run to a dozen
@@ -242,16 +264,21 @@ def _detect_kind(parts: dict[str, str]) -> tuple[str, float, bool]:
         if re.search(pattern, naming):
             return label, base, True
 
-    # Nothing in the name — fall back to the opening pages.
+    # Nothing in the name — fall back to the opening pages, but demand
+    # real evidence: a document that *is* a prospectus says so in its
+    # front matter or repeatedly, while one that merely cites another
+    # document mentions it once, in passing.
     body = parts.get("body", "")
-    for label, pattern, base in _PROSPECTUS_KINDS:
-        if re.search(pattern, body):
-            return label, base, True
+    front = body[:_BODY_FRONT_MATTER_CHARS]
     for label, pattern, base in _EXCLUDED_KINDS:
         if re.search(pattern, body):
             return label, base, False
+    for label, pattern, base in _PROSPECTUS_KINDS:
+        hits = len(re.findall(pattern, body))
+        if re.search(pattern, front) or hits >= 3:
+            return label, min(base, _BODY_KIND_CAP), True
 
-    return "Unclassified", 0.30, False
+    return "Unclassified", 0.18, False
 
 
 def assess(
@@ -303,6 +330,7 @@ def assess(
     elif in_scope:
         notes.append("MREL instruments: " + ", ".join(sorted(in_scope)))
     elif in_family:
+        score -= _NO_INSTRUMENT_PENALTY
         notes.append("no MREL instrument class identified in the opening pages")
 
     if extracted.error:

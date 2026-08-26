@@ -94,6 +94,54 @@ def create_source(
     return source
 
 
+@router.put(
+    "/sources/{source_id}",
+    response_model=CrawlSource,
+    response_model_by_alias=True,
+)
+def update_source(
+    source_id: str,
+    payload: CrawlSourceCreate,
+    session: Session = Depends(get_session),
+) -> CrawlSource:
+    """Retune a source in place.
+
+    Keeping the id matters: depth, page budget, and relevance floor are
+    the dials an analyst turns between crawls, and delete-and-recreate
+    would orphan the source's crawl history every time.
+    """
+    row = session.get(CrawlSourceTable, source_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+
+    root = payload.root_url.strip()
+    if not root.lower().startswith(("http://", "https://")):
+        raise HTTPException(
+            status_code=422,
+            detail="Root URL must start with http:// or https://",
+        )
+    domains = [normalise_domain(d) for d in payload.allowed_domains]
+    domains = [d for d in domains if d] or default_allowed_domains(root)
+    if not domains:
+        raise HTTPException(
+            status_code=422, detail="Could not derive a host from the root URL."
+        )
+
+    row.name = payload.name.strip() or root
+    row.root_url = root
+    row.allowed_domains = domains
+    row.max_depth = max(0, min(6, payload.max_depth))
+    row.max_pages = max(1, min(2000, payload.max_pages))
+    row.delay_seconds = max(0.5, min(30.0, payload.delay_seconds))
+    row.relevance_floor = max(0.0, min(0.95, payload.relevance_floor))
+    row.enabled = payload.enabled
+    row.notes = payload.notes.strip()
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row.to_api()
+
+
 @router.delete("/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_source(source_id: str, session: Session = Depends(get_session)) -> None:
     row = session.get(CrawlSourceTable, source_id)
@@ -234,6 +282,76 @@ def list_candidates(
     return sorted(
         (row.to_api() for row in rows), key=lambda c: c.score, reverse=True
     )
+
+
+@router.post("/candidates/rescore")
+def rescore_candidates(
+    runId: str | None = None, session: Session = Depends(get_session)
+) -> dict[str, int | str]:
+    """Re-score undecided candidates from their cached bytes.
+
+    Used when the scope taxonomy changes or a relevance adapter is
+    trained: the queue re-sorts without re-crawling, which matters when
+    a crawl cost hundreds of megabytes to gather.
+
+    Approved and rejected candidates are never touched — those are human
+    decisions, and silently re-deciding them would corrupt both the
+    library and the training data derived from them.
+    """
+    from app.services import candidate_scorer
+    from app.services.crawl_executor import _relevance_adapter
+
+    adapter, task = _relevance_adapter()
+
+    query = select(CandidateTable).where(
+        CandidateTable.status.in_(("pending", "skipped"))  # type: ignore[attr-defined]
+    )
+    if runId:
+        query = query.where(CandidateTable.run_id == runId)
+    rows = session.exec(query).all()
+
+    floors: dict[str, float] = {}
+    rescored = queued = skipped = missing = 0
+    for row in rows:
+        path = Path(row.cache_path) if row.cache_path else None
+        if path is None or not path.exists():
+            missing += 1
+            continue
+        if row.source_id not in floors:
+            source_row = session.get(CrawlSourceTable, row.source_id)
+            floors[row.source_id] = (
+                source_row.relevance_floor if source_row is not None else 0.25
+            )
+
+        extracted, score = candidate_scorer.score_candidate(
+            url=row.url,
+            filename=row.filename,
+            content=path.read_bytes(),
+            adapter=adapter,
+            task=task,
+        )
+        row.score = score.value
+        row.reasoning = score.reasoning
+        row.scored_by = score.scored_by
+        row.instrument_classes = score.instrument_classes
+        row.text_snippet = extracted.snippet
+        row.page_count = extracted.page_count
+        row.status = "skipped" if score.value < floors[row.source_id] else "pending"
+        if row.status == "pending":
+            queued += 1
+        else:
+            skipped += 1
+        session.add(row)
+        rescored += 1
+
+    session.commit()
+    return {
+        "rescored": rescored,
+        "queued": queued,
+        "skipped": skipped,
+        "cacheMissing": missing,
+        "scoredBy": adapter.id if adapter is not None else "scope-taxonomy",
+    }
 
 
 @router.get("/candidates/{candidate_id}/download")

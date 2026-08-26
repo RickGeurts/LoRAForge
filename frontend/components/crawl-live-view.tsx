@@ -350,6 +350,24 @@ export function CrawlLiveView({ initialRun }: { initialRun: CrawlRun }) {
     setBusy(false);
   };
 
+  // Re-sorts the existing queue against the current taxonomy (or a newly
+  // trained adapter) without re-downloading anything.
+  const rescore = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await api.rescoreCandidates(run.id);
+      await refresh();
+      setError(
+        `Re-scored ${result.rescored} document(s) with ${result.scoredBy}: ` +
+          `${result.queued} queued, ${result.skipped} below the floor.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not re-score.");
+    }
+    setBusy(false);
+  };
+
   const stop = async () => {
     setBusy(true);
     try {
@@ -507,6 +525,15 @@ export function CrawlLiveView({ initialRun }: { initialRun: CrawlRun }) {
               className="text-xs px-2 py-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-50 disabled:opacity-50"
             >
               Clear selection
+            </button>
+            <button
+              type="button"
+              onClick={rescore}
+              disabled={busy || candidates.length === 0}
+              className="text-xs px-2 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-50"
+              title="Re-score undecided documents against the current taxonomy or trained adapter. Approved and rejected documents are left alone."
+            >
+              Re-score queue
             </button>
             {skipped.length > 0 ? (
               <button

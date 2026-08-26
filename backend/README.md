@@ -49,6 +49,8 @@ If Ollama isn't reachable, calls return deterministic stub results so the app ke
 - `GET/POST/DELETE /crawl/sources` — Registered crawl sources (root URL + domain allowlist)
 - `POST /crawl/runs`, `GET /crawl/runs/{id}`, `POST /crawl/runs/{id}/stop` — Crawls with a live event log
 - `GET /crawl/candidates`, `POST /crawl/candidates/{id}/decision` — Review queue and analyst verdicts
+- `PUT /crawl/sources/{id}` — Retune a source in place (depth, page budget, relevance floor)
+- `POST /crawl/candidates/rescore` — Re-score undecided candidates from cache after a taxonomy or adapter change
 - `GET /ollama/status` — Ollama daemon reachability (real probe)
 - `GET /ollama/models` — Locally pulled Ollama models (real `/api/tags`)
 

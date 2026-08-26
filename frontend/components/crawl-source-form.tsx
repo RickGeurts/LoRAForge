@@ -3,30 +3,46 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { api } from "@/lib/api";
+import { api, type CrawlSource } from "@/lib/api";
 
 /**
- * Register a governed crawl source.
+ * Register or retune a governed crawl source.
  *
  * The allowlist is the containment boundary for the whole feature, so it
  * is a first-class field rather than an advanced option: leaving it
  * blank means "the root URL's own host", never "follow links anywhere".
+ *
+ * Pass `source` to edit in place. Depth, page budget, and relevance floor
+ * are the dials that get turned between crawls, so editing keeps the same
+ * source id rather than orphaning its crawl history.
  */
-export function CrawlSourceForm() {
+export function CrawlSourceForm({
+  source,
+  onDone,
+}: {
+  source?: CrawlSource;
+  onDone?: () => void;
+} = {}) {
+  const editing = source !== undefined;
   const router = useRouter();
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [rootUrl, setRootUrl] = useState("");
-  const [domains, setDomains] = useState("");
-  const [maxDepth, setMaxDepth] = useState(2);
-  const [maxPages, setMaxPages] = useState(100);
-  const [delaySeconds, setDelaySeconds] = useState(1);
-  const [relevanceFloor, setRelevanceFloor] = useState(25);
-  const [notes, setNotes] = useState("");
+  const [open, setOpen] = useState(editing);
+  const [name, setName] = useState(source?.name ?? "");
+  const [rootUrl, setRootUrl] = useState(source?.rootUrl ?? "");
+  const [domains, setDomains] = useState(
+    source ? source.allowedDomains.join(", ") : "",
+  );
+  const [maxDepth, setMaxDepth] = useState(source?.maxDepth ?? 2);
+  const [maxPages, setMaxPages] = useState(source?.maxPages ?? 100);
+  const [delaySeconds, setDelaySeconds] = useState(source?.delaySeconds ?? 1);
+  const [relevanceFloor, setRelevanceFloor] = useState(
+    Math.round((source?.relevanceFloor ?? 0.25) * 100),
+  );
+  const [notes, setNotes] = useState(source?.notes ?? "");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const reset = () => {
+    if (editing) return;
     setName("");
     setRootUrl("");
     setDomains("");
@@ -42,25 +58,32 @@ export function CrawlSourceForm() {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
+    const payload = {
+      name: name.trim(),
+      rootUrl: rootUrl.trim(),
+      allowedDomains: domains
+        .split(/[\s,]+/)
+        .map((d) => d.trim())
+        .filter(Boolean),
+      maxDepth,
+      maxPages,
+      delaySeconds,
+      relevanceFloor: relevanceFloor / 100,
+      notes: notes.trim(),
+    };
     try {
-      await api.createCrawlSource({
-        name: name.trim(),
-        rootUrl: rootUrl.trim(),
-        allowedDomains: domains
-          .split(/[\s,]+/)
-          .map((d) => d.trim())
-          .filter(Boolean),
-        maxDepth,
-        maxPages,
-        delaySeconds,
-        relevanceFloor: relevanceFloor / 100,
-        notes: notes.trim(),
-      });
+      if (source) await api.updateCrawlSource(source.id, payload);
+      else await api.createCrawlSource(payload);
       reset();
       setOpen(false);
+      onDone?.();
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not add the source.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : `Could not ${editing ? "update" : "add"} the source.`,
+      );
       setSubmitting(false);
       return;
     }
@@ -212,13 +235,20 @@ export function CrawlSourceForm() {
           disabled={submitting}
           className="text-sm px-3 py-1.5 rounded-md bg-zinc-900 dark:bg-zinc-50 text-white dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
         >
-          {submitting ? "Adding…" : "Add source"}
+          {submitting
+            ? editing
+              ? "Saving…"
+              : "Adding…"
+            : editing
+              ? "Save changes"
+              : "Add source"}
         </button>
         <button
           type="button"
           onClick={() => {
             reset();
             setOpen(false);
+            onDone?.();
           }}
           disabled={submitting}
           className="text-sm px-3 py-1.5 rounded-md text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-50"

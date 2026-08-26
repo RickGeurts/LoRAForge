@@ -448,6 +448,11 @@ export const api = {
   crawlSources: () => request<CrawlSource[]>("/crawl/sources"),
   createCrawlSource: (payload: CrawlSourceCreate) =>
     request<CrawlSource>("/crawl/sources", json(payload)),
+  updateCrawlSource: (id: string, payload: CrawlSourceCreate) =>
+    request<CrawlSource>(`/crawl/sources/${id}`, {
+      ...json(payload),
+      method: "PUT",
+    }),
   deleteCrawlSource: (id: string) =>
     requestVoid(`/crawl/sources/${id}`, { method: "DELETE" }),
 
@@ -467,6 +472,17 @@ export const api = {
     const suffix = query.toString() ? `?${query}` : "";
     return request<Candidate[]>(`/crawl/candidates${suffix}`);
   },
+  rescoreCandidates: (runId?: string) =>
+    request<{
+      rescored: number;
+      queued: number;
+      skipped: number;
+      cacheMissing: number;
+      scoredBy: string;
+    }>(
+      `/crawl/candidates/rescore${runId ? `?runId=${encodeURIComponent(runId)}` : ""}`,
+      { method: "POST" },
+    ),
   decideCandidate: (id: string, payload: CandidateDecision) =>
     request<Candidate>(`/crawl/candidates/${id}/decision`, json(payload)),
   decideCandidates: (

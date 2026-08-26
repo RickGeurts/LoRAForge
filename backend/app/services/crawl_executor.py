@@ -53,7 +53,20 @@ LIBRARY_ROOT = (
 _MAX_EVENTS = 300
 
 
-def _append_event(run_id: str, kind: str, message: str, url: str | None) -> None:
+def _append_event(
+    run_id: str,
+    kind: str,
+    message: str,
+    url: str | None,
+    counters: dict[str, Any] | None = None,
+) -> None:
+    """Append one event, and refresh the live counters in the same write.
+
+    The counters ride along with events because most of a crawl is
+    fetching HTML that yields no document: updating progress only when
+    something is found leaves the run looking frozen for minutes, which
+    defeats the point of a page you follow along with.
+    """
     with Session(engine) as session:
         row = session.get(CrawlRunTable, run_id)
         if row is None:
@@ -68,6 +81,9 @@ def _append_event(run_id: str, kind: str, message: str, url: str | None) -> None
             }
         )
         row.events = events[-_MAX_EVENTS:]
+        for key, value in (counters or {}).items():
+            if hasattr(row, key):
+                setattr(row, key, value)
         session.add(row)
         session.commit()
 
@@ -177,6 +193,26 @@ def execute_crawl(run_id: str) -> None:
         seen_hashes = _known_hashes()
         CACHE_ROOT.mkdir(parents=True, exist_ok=True)
 
+        # The spider reports progress through on_event, but it doesn't
+        # exist yet when the callback is built — hence the holder.
+        spider_ref: dict[str, Spider] = {}
+
+        def _on_event(kind: str, message: str, url: str | None) -> None:
+            sp = spider_ref.get("spider")
+            counters = (
+                {
+                    "pages_visited": sp.stats.pages_visited,
+                    "pages_queued": sp.stats.pages_queued,
+                    "bytes_downloaded": sp.stats.bytes_downloaded,
+                    "progress": min(
+                        0.99, sp.stats.pages_visited / max(1, source.max_pages)
+                    ),
+                }
+                if sp is not None
+                else None
+            )
+            _append_event(run_id, kind, message, url, counters)
+
         spider = Spider(
             root_url=source.root_url,
             limits=CrawlLimits(
@@ -185,11 +221,19 @@ def execute_crawl(run_id: str) -> None:
                 max_pages=source.max_pages,
                 delay_seconds=source.delay_seconds,
             ),
-            on_event=lambda kind, message, url: _append_event(
-                run_id, kind, message, url
+            on_event=_on_event,
+            on_progress=lambda stats: _update_run(
+                run_id,
+                pages_visited=stats.pages_visited,
+                pages_queued=stats.pages_queued,
+                bytes_downloaded=stats.bytes_downloaded,
+                progress=min(
+                    0.99, stats.pages_visited / max(1, source.max_pages)
+                ),
             ),
             should_stop=lambda: _stop_requested(run_id),
         )
+        spider_ref["spider"] = spider
 
         found = 0
         skipped = 0

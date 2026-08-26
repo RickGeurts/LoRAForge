@@ -236,6 +236,7 @@ class Spider:
         root_url: str,
         limits: CrawlLimits,
         on_event: Callable[[str, str, str | None], None] | None = None,
+        on_progress: Callable[["CrawlStats"], None] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> None:
         parsed = urlparse(root_url)
@@ -254,6 +255,11 @@ class Spider:
         self.root_url = root_url
         self.limits = limits
         self._on_event = on_event or (lambda kind, message, url: None)
+        # Called after every page, event or not. Most pages produce no
+        # event at all (nothing new linked, no document), so progress
+        # reported only through events leaves a working crawl looking
+        # frozen.
+        self._on_progress = on_progress or (lambda stats: None)
         self._should_stop = should_stop or (lambda: False)
         self.stats = CrawlStats()
 
@@ -398,6 +404,7 @@ class Spider:
                     continue
 
                 self.stats.pages_visited += 1
+                self._on_progress(self.stats)
                 if document is not None:
                     yield document
 

@@ -3,7 +3,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { api } from "@/lib/api";
+import { api, type CrawlSource } from "@/lib/api";
+import { CrawlSourceForm } from "@/components/crawl-source-form";
 
 export function CrawlLaunchButton({
   sourceId,
@@ -72,6 +73,34 @@ export function DeleteSourceButton({
       className="text-xs px-2 py-1 rounded-md text-zinc-500 hover:text-red-700 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 transition-colors"
     >
       {busy ? "Removing…" : "Remove"}
+    </button>
+  );
+}
+
+/**
+ * Reveals the source form in edit mode, in place in the source list.
+ *
+ * Separate from the list itself because the list is a server component
+ * and this needs local open/closed state.
+ */
+export function EditSourceButton({ source }: { source: CrawlSource }) {
+  const [open, setOpen] = useState(false);
+
+  if (open) {
+    return (
+      <div className="mt-3">
+        <CrawlSourceForm source={source} onDone={() => setOpen(false)} />
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => setOpen(true)}
+      className="text-xs px-2 py-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-50 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors"
+    >
+      Edit
     </button>
   );
 }

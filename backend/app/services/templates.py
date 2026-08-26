@@ -31,6 +31,7 @@ def _node(
     y: float,
     *,
     adapter_id: str | None = None,
+    config: dict | None = None,
 ) -> WorkflowNode:
     return WorkflowNode(
         id=nid,
@@ -39,7 +40,31 @@ def _node(
         label=label,
         position=NodePosition(x=x, y=y),
         adapterId=adapter_id,
+        config=config or {},
     )
+
+
+def _ai_node(
+    nid: str,
+    kind: str,
+    label: str,
+    x: float,
+    y: float,
+    task_id: str,
+    *,
+    adapter_id: str | None = None,
+    output_slot: str | None = None,
+) -> WorkflowNode:
+    """Build a generic AI node (classifier / generator) bound to a Task.
+
+    `output_slot` pins the run-state key the node writes to. Defaults to
+    a slug of `label`; pinning explicitly means a later cosmetic rename
+    won't break downstream prompt templates that read this slot.
+    """
+    config: dict = {"task_id": task_id}
+    if output_slot:
+        config["output_slot"] = output_slot
+    return _node(nid, kind, "ai", label, x, y, adapter_id=adapter_id, config=config)
 
 
 def mrel_eligibility(
@@ -54,8 +79,13 @@ def mrel_eligibility(
         description="Prospectus → Extract → Classify → Validate → Review → Output",
         nodes=[
             _node("n1", "document_handler", "documents", "Document Handler", 40, 80),
-            _node("n2", "clause_extractor", "ai", "Clause Extractor", 260, 80, adapter_id="adp_clause_v1"),
-            _node("n3", "mrel_classifier", "ai", "MREL Classifier", 480, 80, adapter_id="adp_mrel_v1"),
+            _node("n2", "clause_extractor", "documents", "Clause Extractor", 260, 80),
+            _ai_node(
+                "n3", "classifier", "MREL Classifier", 480, 80,
+                task_id="mrel_classifier",
+                adapter_id="adp_mrel_v1",
+                output_slot="mrel_decision",
+            ),
             _node("n4", "validator", "rules", "Validator", 700, 80),
             _node("n5", "rules_threshold", "rules", "Rules Threshold", 920, 80),
             _node("n6", "ai_confidence_filter", "rules", "AI Confidence Filter", 1140, 80),
@@ -89,7 +119,7 @@ def prospectus_clause_extraction(
         nodes=[
             _node("n1", "document_handler", "documents", "Document Handler", 40, 80),
             _node("n2", "pdf_extractor", "documents", "PDF Extractor", 260, 80),
-            _node("n3", "clause_extractor", "ai", "Clause Extractor", 480, 80, adapter_id="adp_clause_v1"),
+            _node("n3", "clause_extractor", "documents", "Clause Extractor", 480, 80),
             _node("n4", "validator", "rules", "Validator", 700, 80),
             _node("n5", "report_generator", "output", "Report Generator", 920, 80),
         ],
@@ -116,8 +146,12 @@ def instrument_classification(
         description="Prospectus → Extract → Instrument Classifier → Validator → Confidence → Output",
         nodes=[
             _node("n1", "document_handler", "documents", "Document Handler", 40, 80),
-            _node("n2", "clause_extractor", "ai", "Clause Extractor", 260, 80, adapter_id="adp_clause_v1"),
-            _node("n3", "instrument_classifier", "ai", "Instrument Classifier", 480, 80),
+            _node("n2", "clause_extractor", "documents", "Clause Extractor", 260, 80),
+            _ai_node(
+                "n3", "classifier", "Instrument Classifier", 480, 80,
+                task_id="instrument_classifier",
+                output_slot="instrument_classification",
+            ),
             _node("n4", "validator", "rules", "Validator", 700, 80),
             _node("n5", "rules_threshold", "rules", "Rules Threshold", 920, 80),
             _node("n6", "decision_output", "output", "Decision Output", 1140, 80),

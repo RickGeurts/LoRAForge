@@ -103,11 +103,27 @@ def _write_sample_docx(target: "Path") -> None:
     doc.save(str(target))
 
 
-def _write_sample_documents() -> None:
-    """Create the sample-documents directory on disk and populate it.
+_SAMPLE_DOCS_MARKER_NAME = ".seeded"
+_SAMPLE_DOCS_MARKER_BODY = (
+    "LoRA Forge wrote the bundled sample prospectus fixtures into this\n"
+    "directory once. Subsequent backend boots will leave its contents\n"
+    "alone — files you delete here will stay deleted.\n"
+    "\n"
+    "To restock the originals, delete this file and restart the backend.\n"
+)
 
-    Files are only written if missing — analysts can edit them freely.
+
+def _write_sample_documents() -> None:
+    """Bootstrap the sample-documents directory on first boot only.
+
+    Once the marker file exists, the directory is treated as user-owned:
+    deletions stick, edits stick, and added files (real prospectuses)
+    are never overwritten. Restoring the bundled fixtures means deleting
+    the marker and restarting.
     """
+    marker = _SAMPLE_DOCS_DIR / _SAMPLE_DOCS_MARKER_NAME
+    if marker.exists():
+        return
     _SAMPLE_DOCS_DIR.mkdir(parents=True, exist_ok=True)
     for filename, content in _SAMPLE_DOCUMENTS.items():
         target = _SAMPLE_DOCS_DIR / filename
@@ -116,6 +132,7 @@ def _write_sample_documents() -> None:
     docx_target = _SAMPLE_DOCS_DIR / _SAMPLE_DOCX_NAME
     if not docx_target.exists():
         _write_sample_docx(docx_target)
+    marker.write_text(_SAMPLE_DOCS_MARKER_BODY, encoding="utf-8")
 
 _SEED_TS = datetime(2026, 5, 5, tzinfo=timezone.utc)
 _SUPERSEDED_DATASET_IDS = ("ds_mrel_corpus", "ds_clauses_v1")
@@ -461,6 +478,26 @@ def _reconcile_tasks(session: Session) -> None:
             session.add(existing)
 
 
+# Legacy AI node types that became generic `classifier` in the
+# Classifier/Generator refactor. Migration auto-converts them and pins
+# `output_slot` to the historical state-key so downstream prompts that
+# reference {mrel_decision} / {instrument_classification} keep working.
+_LEGACY_AI_TO_GENERIC: dict[str, dict] = {
+    "mrel_classifier": {
+        "kind": "classifier",
+        "task_id": "mrel_classifier",
+        "label": "MREL Classifier",
+        "output_slot": "mrel_decision",
+    },
+    "instrument_classifier": {
+        "kind": "classifier",
+        "task_id": "instrument_classifier",
+        "label": "Instrument Classifier",
+        "output_slot": "instrument_classification",
+    },
+}
+
+
 def _migrate_legacy_workflow_nodes(session: Session) -> None:
     """One-time cleanup of workflow node config.
 
@@ -469,13 +506,18 @@ def _migrate_legacy_workflow_nodes(session: Session) -> None:
        (Document Handler loads the whole folder).
     3. Populate Validator nodes that have no rule list with the default
        MREL-style rules so existing runs don't suddenly degrade.
+    4. Convert legacy AI node types (mrel_classifier,
+       instrument_classifier) to the generic `classifier` node with the
+       Task pre-bound. Move `clause_extractor` from the AI palette to
+       the Documents palette (it's deterministic regex, not LLM).
     """
     docs_path = str(_SAMPLE_DOCS_DIR)
     for wf_row in session.exec(select(WorkflowTable)).all():
         rewrote = False
         new_nodes: list[dict] = []
         for n in wf_row.nodes or []:
-            if n.get("type") == "prospectus_loader":
+            n_type = n.get("type")
+            if n_type == "prospectus_loader":
                 rewrote = True
                 new_nodes.append({
                     **n,
@@ -490,7 +532,7 @@ def _migrate_legacy_workflow_nodes(session: Session) -> None:
                         "path": docs_path,
                     },
                 })
-            elif n.get("type") == "document_handler" and "filename" in (
+            elif n_type == "document_handler" and "filename" in (
                 n.get("config") or {}
             ):
                 rewrote = True
@@ -502,7 +544,7 @@ def _migrate_legacy_workflow_nodes(session: Session) -> None:
                         if k != "filename"
                     },
                 })
-            elif n.get("type") == "validator" and not (
+            elif n_type == "validator" and not (
                 n.get("config") or {}
             ).get("rules"):
                 rewrote = True
@@ -513,12 +555,38 @@ def _migrate_legacy_workflow_nodes(session: Session) -> None:
                         "rules": [dict(r) for r in _DEFAULT_VALIDATOR_RULES],
                     },
                 })
-            elif n.get("type") == "confidence_filter":
+            elif n_type == "confidence_filter":
                 rewrote = True
                 new_nodes.append({
                     **n,
                     "type": "rules_threshold",
                     "label": "Rules Threshold",
+                })
+            elif n_type in _LEGACY_AI_TO_GENERIC:
+                rewrote = True
+                spec = _LEGACY_AI_TO_GENERIC[n_type]
+                existing_label = (n.get("label") or "").strip()
+                new_nodes.append({
+                    **n,
+                    "type": spec["kind"],
+                    "group": "ai",
+                    "label": existing_label or spec["label"],
+                    "config": {
+                        **(n.get("config") or {}),
+                        "task_id": spec["task_id"],
+                        "output_slot": spec["output_slot"],
+                    },
+                })
+            elif n_type == "clause_extractor" and n.get("group") != "documents":
+                rewrote = True
+                new_nodes.append({
+                    **n,
+                    "group": "documents",
+                    "label": (n.get("label") or "").strip() or "Clause Extractor",
+                    # Drop any stale adapter binding — clause_extractor is
+                    # deterministic regex, no model involved.
+                    "adapterId": None,
+                    "adapter_id": None,
                 })
             else:
                 new_nodes.append(n)

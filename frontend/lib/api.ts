@@ -298,7 +298,12 @@ export type CrawlStatus =
   | "failed"
   | "stopped";
 
-export type CandidateStatus = "pending" | "approved" | "rejected";
+export type CandidateStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  // Scored below the source's relevance floor; never entered the queue.
+  | "skipped";
 
 export type CrawlSource = {
   id: string;
@@ -308,6 +313,7 @@ export type CrawlSource = {
   maxDepth: number;
   maxPages: number;
   delaySeconds: number;
+  relevanceFloor: number;
   enabled: boolean;
   notes: string;
   createdAt: string;
@@ -320,6 +326,7 @@ export type CrawlSourceCreate = {
   maxDepth?: number;
   maxPages?: number;
   delaySeconds?: number;
+  relevanceFloor?: number;
   enabled?: boolean;
   notes?: string;
 };
@@ -365,6 +372,7 @@ export type Candidate = {
   score: number;
   reasoning: string;
   scoredBy: string;
+  instrumentClasses: string[];
   status: CandidateStatus;
   reviewer: string | null;
   decisionNote: string;

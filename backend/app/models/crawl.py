@@ -19,7 +19,10 @@ from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
 
 CrawlStatus = Literal["queued", "running", "completed", "failed", "stopped"]
-CandidateStatus = Literal["pending", "approved", "rejected"]
+# "skipped" = scored below the source's relevance floor, so it never
+# reached the review queue. Kept rather than discarded: a false negative
+# has to be findable, and rescuing one is a valuable training signal.
+CandidateStatus = Literal["pending", "approved", "rejected", "skipped"]
 
 # Deterministic id for the dataset that accumulates reviewer verdicts.
 # Stable so every crawl's feedback lands in one place, ready to fine-tune.
@@ -42,6 +45,9 @@ class CrawlSource(BaseModel):
     # Seconds to wait between requests to the same host. Politeness is a
     # requirement, not a tuning knob — the floor is enforced in the spider.
     delay_seconds: float = PydanticField(default=1.0, alias="delaySeconds")
+    # Documents scoring below this are filed as "skipped" instead of
+    # entering the review queue. 0 queues everything.
+    relevance_floor: float = PydanticField(default=0.25, alias="relevanceFloor")
     enabled: bool = True
     notes: str = ""
     created_at: datetime = PydanticField(alias="createdAt")
@@ -58,6 +64,7 @@ class CrawlSourceCreate(BaseModel):
     max_depth: int = PydanticField(default=2, alias="maxDepth")
     max_pages: int = PydanticField(default=100, alias="maxPages")
     delay_seconds: float = PydanticField(default=1.0, alias="delaySeconds")
+    relevance_floor: float = PydanticField(default=0.25, alias="relevanceFloor")
     enabled: bool = True
     notes: str = ""
 
@@ -131,6 +138,12 @@ class Candidate(BaseModel):
     # adapter was bound. Recorded so a queue reviewed under an old
     # classifier stays interpretable.
     scored_by: str = PydanticField(default="heuristics", alias="scoredBy")
+    # Instrument classes the scorer identified — MREL-eligible ones when
+    # in scope, the disqualifying ones (covered bond, securitisation)
+    # when not. Shown as chips so triage doesn't require reading prose.
+    instrument_classes: list[str] = PydanticField(
+        default_factory=list, alias="instrumentClasses"
+    )
     status: CandidateStatus = "pending"
     reviewer: str | None = None
     decision_note: str = PydanticField(default="", alias="decisionNote")
@@ -176,6 +189,7 @@ class CrawlSourceTable(SQLModel, table=True):
     max_depth: int = 2
     max_pages: int = 100
     delay_seconds: float = 1.0
+    relevance_floor: float = 0.25
     enabled: bool = True
     notes: str = ""
     created_at: datetime
@@ -189,6 +203,7 @@ class CrawlSourceTable(SQLModel, table=True):
             maxDepth=self.max_depth,
             maxPages=self.max_pages,
             delaySeconds=self.delay_seconds,
+            relevanceFloor=self.relevance_floor,
             enabled=self.enabled,
             notes=self.notes or "",
             createdAt=self.created_at,
@@ -204,6 +219,7 @@ class CrawlSourceTable(SQLModel, table=True):
             max_depth=source.max_depth,
             max_pages=source.max_pages,
             delay_seconds=source.delay_seconds,
+            relevance_floor=source.relevance_floor,
             enabled=source.enabled,
             notes=source.notes,
             created_at=source.created_at,
@@ -285,6 +301,7 @@ class CandidateTable(SQLModel, table=True):
     score: float = 0.0
     reasoning: str = ""
     scored_by: str = "heuristics"
+    instrument_classes: list = Field(default_factory=list, sa_column=Column(JSON))
     status: str = "pending"
     reviewer: str | None = None
     decision_note: str = ""
@@ -313,6 +330,7 @@ class CandidateTable(SQLModel, table=True):
             score=self.score,
             reasoning=self.reasoning or "",
             scoredBy=self.scored_by or "heuristics",
+            instrumentClasses=list(self.instrument_classes or []),
             status=self.status,  # type: ignore[arg-type]
             reviewer=self.reviewer,
             decisionNote=self.decision_note or "",
@@ -342,6 +360,7 @@ class CandidateTable(SQLModel, table=True):
             score=candidate.score,
             reasoning=candidate.reasoning,
             scored_by=candidate.scored_by,
+            instrument_classes=list(candidate.instrument_classes),
             status=candidate.status,
             reviewer=candidate.reviewer,
             decision_note=candidate.decision_note,

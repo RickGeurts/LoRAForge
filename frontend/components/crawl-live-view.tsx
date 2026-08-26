@@ -19,12 +19,21 @@ const EVENT_TONE: Record<string, string> = {
   links: "text-zinc-500",
   document: "text-emerald-700 dark:text-emerald-300",
   duplicate: "text-zinc-500",
+  skipped: "text-zinc-500",
   limit: "text-amber-700 dark:text-amber-300",
   blocked: "text-amber-700 dark:text-amber-300",
   error: "text-red-700 dark:text-red-300",
   stopped: "text-amber-700 dark:text-amber-300",
   done: "text-emerald-700 dark:text-emerald-300",
 };
+
+// Classes the scorer reports when a document is disqualified rather than
+// matched. Rendered red so "why is this here?" answers itself.
+const OUT_OF_SCOPE_CLASSES = new Set([
+  "Covered bond",
+  "Securitisation",
+  "Deposits",
+]);
 
 function scoreTone(score: number): string {
   if (score >= 0.7)
@@ -97,7 +106,11 @@ function CandidateCard({
 }) {
   const [note, setNote] = useState("");
   const [expanded, setExpanded] = useState(false);
-  const decided = candidate.status !== "pending";
+  const decided =
+    candidate.status === "approved" || candidate.status === "rejected";
+  // A skipped document still gets the full action row: the whole point of
+  // keeping it is that a reviewer can rescue a false negative.
+  const outOfScope = OUT_OF_SCOPE_CLASSES;
 
   return (
     <li className="px-5 py-4">
@@ -133,6 +146,23 @@ function CandidateCard({
           >
             {candidate.url}
           </a>
+
+          {candidate.instrumentClasses.length > 0 ? (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {candidate.instrumentClasses.map((cls) => (
+                <span
+                  key={cls}
+                  className={`text-[10px] px-1.5 py-0.5 rounded ${
+                    outOfScope.has(cls)
+                      ? "bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-300"
+                      : "bg-sky-100 text-sky-900 dark:bg-sky-950/50 dark:text-sky-200"
+                  }`}
+                >
+                  {cls}
+                </span>
+              ))}
+            </div>
+          ) : null}
 
           <p className="mt-1.5 text-xs text-zinc-600 dark:text-zinc-400">
             {candidate.pageCount ? `${candidate.pageCount} pages · ` : ""}
@@ -231,6 +261,7 @@ export function CrawlLiveView({ initialRun }: { initialRun: CrawlRun }) {
   const [reviewer, setReviewer] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showSkipped, setShowSkipped] = useState(false);
 
   const live = run.status === "queued" || run.status === "running";
 
@@ -259,7 +290,10 @@ export function CrawlLiveView({ initialRun }: { initialRun: CrawlRun }) {
   }, [live, refresh]);
 
   const pending = candidates.filter((c) => c.status === "pending");
-  const decided = candidates.filter((c) => c.status !== "pending");
+  const skipped = candidates.filter((c) => c.status === "skipped");
+  const decided = candidates.filter(
+    (c) => c.status === "approved" || c.status === "rejected",
+  );
 
   const requireReviewer = (): string | null => {
     const who = reviewer.trim();
@@ -427,6 +461,7 @@ export function CrawlLiveView({ initialRun }: { initialRun: CrawlRun }) {
             </h2>
             <span className="text-xs text-zinc-500">
               {pending.length} awaiting you · {decided.length} decided
+              {skipped.length > 0 ? ` · ${skipped.length} skipped` : ""}
             </span>
           </div>
           <p className="mt-1 text-xs text-zinc-500">
@@ -439,6 +474,15 @@ export function CrawlLiveView({ initialRun }: { initialRun: CrawlRun }) {
               the relevance feedback dataset
             </Link>{" "}
             to train the classifier that scores future crawls.
+            {skipped.length > 0 ? (
+              <>
+                {" "}
+                {skipped.length} document{skipped.length === 1 ? " was" : "s were"}{" "}
+                scored below this source&apos;s relevance floor and kept out of
+                the queue — reveal them below if you want to check for a false
+                negative.
+              </>
+            ) : null}
           </p>
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -464,6 +508,15 @@ export function CrawlLiveView({ initialRun }: { initialRun: CrawlRun }) {
             >
               Clear selection
             </button>
+            {skipped.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowSkipped((v) => !v)}
+                className="text-xs px-2 py-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-50 underline"
+              >
+                {showSkipped ? "Hide" : "Show"} {skipped.length} below the floor
+              </button>
+            ) : null}
             <span className="flex-1" />
             <button
               type="button"
@@ -498,7 +551,7 @@ export function CrawlLiveView({ initialRun }: { initialRun: CrawlRun }) {
           </p>
         ) : (
           <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
-            {[...pending, ...decided].map((candidate) => (
+            {[...pending, ...(showSkipped ? skipped : []), ...decided].map((candidate) => (
               <CandidateCard
                 key={candidate.id}
                 candidate={candidate}

@@ -101,7 +101,8 @@ export default async function SpiderPage() {
                   </p>
                   <p className="mt-1.5 text-xs text-zinc-600 dark:text-zinc-400">
                     allowed: {s.allowedDomains.join(", ")} · depth {s.maxDepth} ·
-                    max {s.maxPages} pages · {s.delaySeconds}s delay
+                    max {s.maxPages} pages · {s.delaySeconds}s delay · floor{" "}
+                    {Math.round(s.relevanceFloor * 100)}%
                   </p>
                   {s.notes ? (
                     <p className="mt-1 text-xs text-zinc-500">{s.notes}</p>

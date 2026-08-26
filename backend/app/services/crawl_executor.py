@@ -192,6 +192,7 @@ def execute_crawl(run_id: str) -> None:
         )
 
         found = 0
+        skipped = 0
         for document in spider.crawl():
             digest = document.content_hash
             if digest in seen_hashes:
@@ -224,6 +225,11 @@ def execute_crawl(run_id: str) -> None:
                 )
                 cache_path = None  # type: ignore[assignment]
 
+            # Below the source's floor the document never reaches the
+            # queue. It is still recorded (status "skipped") so a false
+            # negative can be found and rescued — silently dropping
+            # documents would make the queue untrustworthy.
+            below_floor = score.value < source.relevance_floor
             candidate = Candidate(
                 id=f"cand_{uuid.uuid4().hex[:12]}",
                 runId=run_id,
@@ -241,7 +247,8 @@ def execute_crawl(run_id: str) -> None:
                 score=score.value,
                 reasoning=score.reasoning,
                 scoredBy=score.scored_by,
-                status="pending",
+                instrumentClasses=score.instrument_classes,
+                status="skipped" if below_floor else "pending",
                 fetchedAt=document.fetched_at,
             )
             with Session(engine) as session:
@@ -253,7 +260,17 @@ def execute_crawl(run_id: str) -> None:
                 )
                 session.commit()
 
-            found += 1
+            if below_floor:
+                skipped += 1
+                _append_event(
+                    run_id,
+                    "skipped",
+                    f"Below the {source.relevance_floor:.0%} relevance floor "
+                    f"({score.value:.0%}) — {score.reasoning}",
+                    document.url,
+                )
+            else:
+                found += 1
             _update_run(
                 run_id,
                 candidates_found=found,
@@ -283,7 +300,13 @@ def execute_crawl(run_id: str) -> None:
             (
                 f"{'Stopped' if stopped else 'Finished'} after "
                 f"{spider.stats.pages_visited} page(s). {found} document(s) "
-                "queued for your review — nothing has entered a dataset yet."
+                f"queued for your review"
+                + (
+                    f", {skipped} filed as below the relevance floor"
+                    if skipped
+                    else ""
+                )
+                + " — nothing has entered a dataset yet."
             ),
             None,
         )

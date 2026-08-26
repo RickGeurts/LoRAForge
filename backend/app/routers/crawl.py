@@ -84,6 +84,7 @@ def create_source(
         maxDepth=max(0, min(6, payload.max_depth)),
         maxPages=max(1, min(2000, payload.max_pages)),
         delaySeconds=max(0.5, min(30.0, payload.delay_seconds)),
+        relevanceFloor=max(0.0, min(0.95, payload.relevance_floor)),
         enabled=payload.enabled,
         notes=payload.notes.strip(),
         createdAt=datetime.now(timezone.utc),

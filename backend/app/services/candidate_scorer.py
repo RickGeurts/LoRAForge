@@ -1,4 +1,4 @@
-"""Score a fetched document for prospectus relevance.
+"""Score a fetched document for MREL relevance.
 
 Two modes, in order of preference:
 
@@ -6,63 +6,143 @@ Two modes, in order of preference:
      history (see FEEDBACK_DATASET_ID). This is the loop closing: the
      analyst's verdicts become the classifier that pre-sorts the next
      crawl's queue.
-  2. Keyword/shape heuristics, used until such an adapter exists.
+  2. The scope taxonomy below, used until such an adapter exists.
 
-The score only orders the review queue. It never admits a document to a
-dataset on its own — that remains a human decision.
+The taxonomy is deliberately explicit rather than a bag of keywords,
+because "why was this excluded?" is a question a regulatory user has to
+be able to answer. Each document gets an instrument class (Tier 2,
+Senior Non-Preferred, …), an out-of-scope class where one applies
+(covered bond, securitisation), and a document kind (final terms,
+transaction document, presentation). The score follows from those, and
+the reasoning names them.
+
+Scope note: MREL counts own funds and eligible liabilities — CET1, AT1,
+Tier 2, senior non-preferred, and qualifying senior preferred. Covered
+bonds are secured and exempt from bail-in under BRRD Article 44(2)(b),
+so a covered bond programme and its transaction documents are out of
+scope no matter how much prospectus vocabulary they contain.
+
+The score only orders the review queue and decides what falls below a
+source's relevance floor. Nothing is admitted to a dataset without a
+human approving it.
 """
 from __future__ import annotations
 
 import io
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.models.adapter import Adapter
 from app.models.task import Task
 
-# Phrases that genuinely indicate a debt prospectus / offering document.
-_POSITIVE_TERMS: dict[str, float] = {
-    "prospectus": 0.28,
-    "base prospectus": 0.32,
-    "offering circular": 0.30,
-    "offering memorandum": 0.26,
-    "information memorandum": 0.22,
-    "final terms": 0.22,
-    "terms and conditions of the notes": 0.26,
-    "subordinated notes": 0.20,
-    "additional tier 1": 0.24,
-    "tier 2": 0.16,
-    "mrel": 0.24,
-    "minimum requirement for own funds": 0.28,
-    "eligible liabilities": 0.24,
-    "bail-in": 0.18,
-    "resolution authority": 0.16,
-    "issuer": 0.08,
-    "denomination": 0.08,
-    "ranking": 0.08,
-}
-
-# Documents that surface on the same pages but aren't prospectuses.
-_NEGATIVE_TERMS: dict[str, float] = {
-    "annual report": 0.24,
-    "interim report": 0.20,
-    "quarterly report": 0.20,
-    "investor presentation": 0.30,
-    "press release": 0.26,
-    "fact sheet": 0.22,
-    "factsheet": 0.22,
-    "sustainability report": 0.24,
-    "remuneration report": 0.22,
-    "pillar 3": 0.16,
-    "key information document": 0.18,
-}
-
-# A base prospectus is a long document; a two-page notice almost never is.
-_MIN_PLAUSIBLE_PAGES = 20
 _SNIPPET_CHARS = 1500
-# Pages read for scoring. The front matter carries the document type, and
-# reading a 400-page prospectus in full to sort a queue is wasteful.
+# Pages read for scoring. Front matter carries the document type and the
+# instrument class; reading a 400-page prospectus in full to sort a queue
+# is wasteful.
 _PAGES_TO_READ = 6
+
+# Evidence weights by where a term appears. A covered bond programme says
+# so in its filename and title; a senior prospectus may mention covered
+# bonds once in a comparison table, and that shouldn't disqualify it.
+_W_FILENAME = 6
+_W_TITLE = 4
+_W_BODY = 1
+# Per-class ceiling so one repeated word can't dominate the arithmetic.
+_MAX_CLASS_WEIGHT = 14
+
+# ---- MREL-eligible instrument classes (in scope) --------------------------
+
+_IN_SCOPE: dict[str, str] = {
+    "Additional Tier 1": (
+        r"additional tier ?1|\bat1\b|\bat 1\b|tier ?1 capital notes|"
+        r"contingent convertible|perpetual .{0,40}capital"
+    ),
+    "Tier 2": (
+        r"\btier ?2\b|\btier ?ii\b|\bt2 notes\b|subordinated notes|"
+        r"subordinated debt|subordinated bonds|dated subordinated"
+    ),
+    "Senior Non-Preferred": r"senior non[\s-]?preferred|non[\s-]?preferred senior|\bsnp\b",
+    "Senior Preferred": r"senior preferred|preferred senior|senior unsecured",
+    "Own funds / eligible liabilities": (
+        r"\bmrel\b|minimum requirement for own funds|eligible liabilities|"
+        r"\btlac\b|own funds instruments|loss absorb|bail[\s-]?in|"
+        r"write[\s-]?down and conversion|point of non[\s-]?viability|\bponv\b|"
+        r"contractual recognition of bail"
+    ),
+}
+
+# ---- Out-of-scope instrument classes --------------------------------------
+
+_OUT_OF_SCOPE: dict[str, str] = {
+    "Covered bond": (
+        r"covered bond|\bsbcb\b|pfandbrief|obligations fonci|c[ée]dulas|"
+        r"cover pool|cover asset|covered bond company|conditional pass[\s-]?through|"
+        r"soft bullet|asset monitor|\bcbc\b|guarantee support agreement"
+    ),
+    "Securitisation": (
+        r"securitisation|securitization|\brmbs\b|\bcmbs\b|asset[\s-]?backed|"
+        r"mortgage[\s-]?backed|true sale|originator"
+    ),
+    "Deposits": r"deposit guarantee scheme|depositogarantiestelsel",
+}
+
+# ---- Document kinds -------------------------------------------------------
+# Ordered: the first match wins, so the most specific patterns come first.
+
+_PROSPECTUS_KINDS: list[tuple[str, str, float]] = [
+    ("Final terms", r"final terms|pricing supplement", 0.72),
+    # Before "Base prospectus": a supplement names the document it amends,
+    # so the broader pattern would otherwise swallow it.
+    (
+        "Supplement",
+        r"supplement to the (base )?prospectus|supplement to the registration|"
+        r"supplement to the securities note",
+        0.62,
+    ),
+    ("Base prospectus", r"base prospectus|offering circular|information memorandum", 0.74),
+    ("Securities note", r"securities note", 0.70),
+    ("Registration document", r"registration document", 0.58),
+    ("Prospectus", r"\bprospectus\b", 0.66),
+]
+
+_EXCLUDED_KINDS: list[tuple[str, str, float]] = [
+    (
+        "Transaction document",
+        r"agency agreement|trust deed|master definitions|servicing agreement|"
+        r"administration agreement|asset monitoring agreement|account agreement|"
+        r"pledge agreement|parallel debt|management agreement|appointment letter|"
+        r"swap (undertaking|agreement)|stipulation letter|security trustee|"
+        r"guarantee support|receivables pledge|incorporated terms",
+        0.03,
+    ),
+    (
+        "Constitutional document",
+        r"deed of incorporation|articles of association|statuten",
+        0.02,
+    ),
+    (
+        "Presentation",
+        r"investor presentation|debt presentation|roadshow|\bpresentation\b|deck",
+        0.03,
+    ),
+    (
+        "Periodic report",
+        r"annual report|half[\s-]?year|interim report|quarterly report|"
+        r"integrated annual|pillar 3|sustainability report|impact report|"
+        r"remuneration report|factsheet|fact sheet",
+        0.03,
+    ),
+    ("Key information document", r"key information document|\bkid\b|priips", 0.04),
+]
+
+# A prospectus-family document this short is almost certainly a notice —
+# but only for kinds that are long by nature. Final terms run to a dozen
+# pages and a supplement can be three; penalising them for length would
+# push down exactly the documents an MREL analyst most wants.
+_MIN_PLAUSIBLE_PAGES = 12
+_LENGTH_MEANINGFUL_KINDS = frozenset(
+    {"Base prospectus", "Prospectus", "Securities note", "Registration document"}
+)
 
 
 @dataclass
@@ -82,6 +162,7 @@ class Score:
     value: float
     reasoning: str
     scored_by: str
+    instrument_classes: list[str] = field(default_factory=list)
 
 
 def extract_pdf_text(content: bytes) -> ExtractedText:
@@ -119,55 +200,123 @@ def extract_pdf_text(content: bytes) -> ExtractedText:
         )
 
 
-def _heuristic_score(
+def _normalise(text: str) -> str:
+    """Lowercase and turn URL/filename separators into spaces.
+
+    Without this, "tier-2-investor-presentation.pdf" never matches
+    "investor presentation" and a slide deck scores like a prospectus.
+    """
+    lowered = (text or "").lower()
+    return re.sub(r"[\s\-_/\\.,()\[\]]+", " ", lowered).strip()
+
+
+def _weigh(patterns: dict[str, str], parts: dict[str, str]) -> dict[str, int]:
+    """Weighted evidence per class, by where the match was found."""
+    weights = {"filename": _W_FILENAME, "title": _W_TITLE, "body": _W_BODY}
+    found: dict[str, int] = {}
+    for label, pattern in patterns.items():
+        total = 0
+        for where, haystack in parts.items():
+            if not haystack:
+                continue
+            hits = len(re.findall(pattern, haystack))
+            total += hits * weights[where]
+        if total:
+            found[label] = min(total, _MAX_CLASS_WEIGHT)
+    return found
+
+
+def _detect_kind(parts: dict[str, str]) -> tuple[str, float, bool]:
+    """Identify the document kind. Returns (label, base score, in_family).
+
+    Excluded kinds are checked first and only against filename/title: a
+    base prospectus routinely *references* its agency agreement, but the
+    document sitting in front of you is named for what it is.
+    """
+    naming = f"{parts.get('filename', '')} {parts.get('title', '')}".strip()
+    for label, pattern, base in _EXCLUDED_KINDS:
+        if re.search(pattern, naming):
+            return label, base, False
+
+    for label, pattern, base in _PROSPECTUS_KINDS:
+        if re.search(pattern, naming):
+            return label, base, True
+
+    # Nothing in the name — fall back to the opening pages.
+    body = parts.get("body", "")
+    for label, pattern, base in _PROSPECTUS_KINDS:
+        if re.search(pattern, body):
+            return label, base, True
+    for label, pattern, base in _EXCLUDED_KINDS:
+        if re.search(pattern, body):
+            return label, base, False
+
+    return "Unclassified", 0.30, False
+
+
+def assess(
     *, url: str, filename: str, extracted: ExtractedText
 ) -> Score:
-    haystack = " ".join(
-        [url.lower(), filename.lower(), extracted.title.lower(), extracted.text.lower()]
-    )
+    """Classify a document against the MREL scope taxonomy."""
+    parts = {
+        "filename": _normalise(f"{filename} {url}"),
+        "title": _normalise(extracted.title),
+        "body": _normalise(extracted.text),
+    }
 
-    score = 0.15  # nothing is impossible until we've looked
-    hits: list[str] = []
-    for term, weight in _POSITIVE_TERMS.items():
-        if term in haystack:
-            score += weight
-            hits.append(term)
+    in_scope = _weigh(_IN_SCOPE, parts)
+    out_scope = _weigh(_OUT_OF_SCOPE, parts)
+    kind, score, in_family = _detect_kind(parts)
 
-    misses: list[str] = []
-    for term, weight in _NEGATIVE_TERMS.items():
-        if term in haystack:
-            score -= weight
-            misses.append(term)
+    in_weight = sum(in_scope.values())
+    out_weight = sum(out_scope.values())
 
-    shape_notes: list[str] = []
-    if extracted.page_count is not None:
-        if extracted.page_count >= _MIN_PLAUSIBLE_PAGES:
-            score += 0.12
-            shape_notes.append(f"{extracted.page_count} pages")
-        else:
-            score -= 0.18
-            shape_notes.append(f"only {extracted.page_count} pages")
+    notes: list[str] = [f"{kind}."]
+
+    # Out-of-scope instruments disqualify when the evidence clearly
+    # dominates. A passing mention in a comparison table does not.
+    disqualified = out_weight >= 6 and out_weight > 2 * in_weight
+    ambiguous = out_weight >= 6 and not disqualified
+
+    if in_family:
+        score += min(0.10, 0.035 * len(in_scope))
+        if (
+            kind in _LENGTH_MEANINGFUL_KINDS
+            and extracted.page_count is not None
+            and extracted.page_count < _MIN_PLAUSIBLE_PAGES
+        ):
+            score -= 0.12
+            notes.append(f"only {extracted.page_count} pages")
+
+    if disqualified:
+        score = min(score, 0.06)
+        notes.append(
+            f"out of MREL scope — {', '.join(sorted(out_scope))} "
+            "(secured/exempt from bail-in)"
+        )
+    elif ambiguous:
+        score = min(score, 0.38)
+        notes.append(
+            f"mentions {', '.join(sorted(out_scope))} alongside "
+            f"{', '.join(sorted(in_scope)) or 'no clear MREL instrument'} — needs a look"
+        )
+    elif in_scope:
+        notes.append("MREL instruments: " + ", ".join(sorted(in_scope)))
+    elif in_family:
+        notes.append("no MREL instrument class identified in the opening pages")
 
     if extracted.error:
         score -= 0.05
-        shape_notes.append("text could not be extracted")
+        notes.append("text could not be extracted")
 
     score = max(0.0, min(1.0, score))
-
-    parts: list[str] = []
-    if hits:
-        parts.append("matched " + ", ".join(f"'{h}'" for h in hits[:6]))
-    if misses:
-        parts.append("counter-indicators " + ", ".join(f"'{m}'" for m in misses[:4]))
-    if shape_notes:
-        parts.append("; ".join(shape_notes))
-    if not parts:
-        parts.append("no prospectus vocabulary found in the opening pages")
-
     return Score(
         value=round(score, 3),
-        reasoning="Heuristics: " + "; ".join(parts) + ".",
-        scored_by="heuristics",
+        reasoning=" ".join(notes),
+        scored_by="scope-taxonomy",
+        instrument_classes=(
+            sorted(in_scope) if not disqualified else sorted(out_scope)
+        ),
     )
 
 
@@ -212,7 +361,7 @@ def _adapter_score(
         return Score(
             value=0.0,
             reasoning=f"Relevance adapter failed to load ({exc}).",
-            scored_by="heuristics",
+            scored_by="scope-taxonomy",
         )
 
     if getattr(result, "error", None) or not getattr(result, "response", ""):
@@ -251,7 +400,7 @@ def score_candidate(
     check is worse than no score.
     """
     extracted = extract_pdf_text(content)
-    heuristic = _heuristic_score(url=url, filename=filename, extracted=extracted)
+    taxonomy = assess(url=url, filename=filename, extracted=extracted)
 
     if adapter is not None and adapter.weights_path:
         model_score = _adapter_score(
@@ -262,11 +411,10 @@ def score_candidate(
             task=task,
         )
         if model_score is not None:
-            # Keep the heuristic rationale visible next to the model's —
+            # Keep the taxonomy's rationale visible next to the model's —
             # a reviewer auditing a bad queue needs both.
-            model_score.reasoning = (
-                f"{model_score.reasoning} ({heuristic.reasoning})"
-            )
+            model_score.reasoning = f"{model_score.reasoning} ({taxonomy.reasoning})"
+            model_score.instrument_classes = taxonomy.instrument_classes
             return extracted, model_score
 
-    return extracted, heuristic
+    return extracted, taxonomy

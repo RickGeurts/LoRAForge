@@ -8,6 +8,10 @@ python-multipart==0.0.20
 # Document Handler — parsers for prospectus PDFs and Word documents.
 pypdf==5.5.0
 python-docx==1.1.2
+# pypdf needs this to open AES-encrypted PDFs. Banks routinely publish
+# prospectuses with permissions set; without it those files fail to parse
+# and would be scored on their filename alone.
+cryptography>=3.1
 
 # Real LoRA training stack (real_finetune.py).
 # torch needs to be installed separately from the PyTorch CUDA index, e.g.

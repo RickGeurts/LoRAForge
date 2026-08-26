@@ -21,6 +21,7 @@ export function CrawlSourceForm() {
   const [maxDepth, setMaxDepth] = useState(2);
   const [maxPages, setMaxPages] = useState(100);
   const [delaySeconds, setDelaySeconds] = useState(1);
+  const [relevanceFloor, setRelevanceFloor] = useState(25);
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +33,7 @@ export function CrawlSourceForm() {
     setMaxDepth(2);
     setMaxPages(100);
     setDelaySeconds(1);
+    setRelevanceFloor(25);
     setNotes("");
     setError(null);
   };
@@ -51,6 +53,7 @@ export function CrawlSourceForm() {
         maxDepth,
         maxPages,
         delaySeconds,
+        relevanceFloor: relevanceFloor / 100,
         notes: notes.trim(),
       });
       reset();
@@ -165,6 +168,27 @@ export function CrawlSourceForm() {
           />
         </label>
       </div>
+
+      <label className="flex flex-col gap-1">
+        <span className="text-xs uppercase tracking-wide text-zinc-500">
+          Relevance floor: {relevanceFloor}%
+        </span>
+        <input
+          type="range"
+          min={0}
+          max={80}
+          step={5}
+          value={relevanceFloor}
+          onChange={(e) => setRelevanceFloor(Number(e.target.value))}
+          className="accent-zinc-900 dark:accent-zinc-100"
+        />
+        <span className="text-[11px] text-zinc-500">
+          Documents scoring below this stay out of the review queue — covered
+          bonds, transaction documents, annual reports. They are still recorded
+          and can be revealed on the crawl page, so a false negative is
+          recoverable. Set to 0% to queue everything.
+        </span>
+      </label>
 
       <label className="flex flex-col gap-1">
         <span className="text-xs uppercase tracking-wide text-zinc-500">

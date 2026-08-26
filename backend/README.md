@@ -90,6 +90,15 @@ deliberately constrained:
 - hosts resolving to loopback/private/link-local addresses are refused;
 - depth, page count, response size, and total runtime are all capped.
 
+Candidates are scored against an explicit MREL scope taxonomy: an instrument
+class (Additional Tier 1, Tier 2, Senior Non-Preferred, Senior Preferred, own
+funds / eligible liabilities), an out-of-scope class where one applies (covered
+bond, securitisation — secured and exempt from bail-in under BRRD Art. 44(2)(b)),
+and a document kind (final terms, supplement, transaction document,
+presentation). Anything below the source's **relevance floor** is filed as
+`skipped` rather than queued — still recorded and revealable on the crawl page,
+so a false negative stays recoverable.
+
 **Nothing a crawl finds enters a dataset on its own.** Candidates are queued;
 approving one copies the PDF into `data/crawled-documents/` (point a Document
 Handler node at that folder) and records the verdict as a labelled row in the

@@ -10,6 +10,25 @@ RunStatus = Literal["queued", "running", "completed", "failed", "needs_review"]
 TraceStatus = Literal["ok", "warn", "error"]
 
 
+class TraceArtifact(BaseModel):
+    """Downloadable payload produced by a Transformer node.
+
+    `content` is the rendered text — small enough to embed in the run's
+    JSON column and serve back via the artifact endpoint without a
+    separate file store. `saved_path` records the on-disk copy when the
+    node was configured to write one.
+    """
+
+    format: str
+    filename: str
+    content_type: str = PydanticField(alias="contentType")
+    content: str
+    saved_path: str | None = PydanticField(default=None, alias="savedPath")
+    byte_size: int = PydanticField(alias="byteSize")
+
+    model_config = {"populate_by_name": True}
+
+
 class TraceEntry(BaseModel):
     """One node execution recorded for audit. Order in the list = execution order."""
 
@@ -32,6 +51,10 @@ class TraceEntry(BaseModel):
     adapter_version: str | None = PydanticField(
         default=None, alias="adapterVersion"
     )
+    # Set by Transformer nodes; absent on legacy entries and on every
+    # other node type. Carries the rendered content + metadata used by
+    # the run-detail page (preview + download) and /runs artifact route.
+    artifact: TraceArtifact | None = None
 
     model_config = {"populate_by_name": True}
 

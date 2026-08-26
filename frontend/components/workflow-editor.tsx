@@ -40,11 +40,14 @@ import { TaskChip } from "@/components/task-chip";
 
 type PaletteItem = { group: NodeGroup; type: string; label: string };
 
-// Non-AI nodes are executor primitives, not user-defined tasks. They stay
-// hardcoded. AI palette entries come from the Task registry at runtime.
-const STATIC_PALETTE: PaletteItem[] = [
+// Single source of truth for the palette. AI is just two generic kinds
+// — Classifier and Generator — each bound to a Task in the drawer.
+const PALETTE: PaletteItem[] = [
   { group: "documents", type: "document_handler", label: "Document Handler" },
   { group: "documents", type: "pdf_extractor", label: "PDF Extractor" },
+  { group: "documents", type: "clause_extractor", label: "Clause Extractor" },
+  { group: "ai", type: "classifier", label: "Classifier" },
+  { group: "ai", type: "generator", label: "Generator" },
   { group: "rules", type: "validator", label: "Validator" },
   { group: "rules", type: "rules_threshold", label: "Rules Threshold" },
   { group: "rules", type: "ai_confidence_filter", label: "AI Confidence Filter" },
@@ -52,15 +55,16 @@ const STATIC_PALETTE: PaletteItem[] = [
   { group: "logic", type: "human_review", label: "Human Review" },
   { group: "output", type: "decision_output", label: "Decision Output" },
   { group: "output", type: "report_generator", label: "Report Generator" },
+  { group: "output", type: "transformer", label: "Transformer" },
 ];
 
-function buildPalette(aiTasks: Task[]): PaletteItem[] {
-  const aiItems: PaletteItem[] = aiTasks.map((t) => ({
-    group: "ai",
-    type: t.id,
-    label: t.name,
-  }));
-  return [...STATIC_PALETTE, ...aiItems];
+const AI_KINDS = new Set(["classifier", "generator"]);
+
+function slugifySlot(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "");
 }
 
 const GROUP_ORDER: NodeGroup[] = ["documents", "ai", "rules", "logic", "output"];
@@ -235,8 +239,11 @@ function findUpstreamClassifierTask(
       const source = nodes.find((n) => n.id === e.source);
       if (!source) continue;
       if (source.data.group === "ai") {
-        const task = taskById.get(source.data.nodeType);
-        if (task && task.kind === "classifier") return task;
+        const taskId = source.data.config.task_id;
+        if (typeof taskId === "string") {
+          const task = taskById.get(taskId);
+          if (task && task.kind === "classifier") return task;
+        }
       }
       queue.push(source.id);
     }
@@ -277,6 +284,14 @@ function validate(nodes: FlowNode[], edges: Edge[]): string | null {
     return "Workflow must have at least one output node (Output group).";
   if (hasCycle(nodes, edges))
     return "Workflow has a cycle. Remove the back-edge before saving.";
+  for (const n of nodes) {
+    if (AI_KINDS.has(n.data.nodeType)) {
+      const taskId = n.data.config.task_id;
+      if (typeof taskId !== "string" || !taskId.trim()) {
+        return `AI node "${n.data.label}" needs a Task — open it and pick one in the drawer.`;
+      }
+    }
+  }
   return null;
 }
 
@@ -318,7 +333,7 @@ function EditorInner({
     () => workflowToFlow(workflow, adapters),
     [workflow, adapters],
   );
-  const palette = useMemo(() => buildPalette(aiTasks), [aiTasks]);
+  const palette = PALETTE;
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(initial.nodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initial.edges);
   const [saving, setSaving] = useState(false);
@@ -476,6 +491,17 @@ function EditorInner({
     [setNodes],
   );
 
+  const setNodeLabel = useCallback(
+    (nodeId: string, label: string) => {
+      setNodes((ns) =>
+        ns.map((n) =>
+          n.id === nodeId ? { ...n, data: { ...n.data, label } } : n,
+        ),
+      );
+    },
+    [setNodes],
+  );
+
   const editingNode = nodes.find((n) => n.id === editingNodeId) ?? null;
   const upstreamClassifier = useMemo(() => {
     if (!editingNode || editingNode.data.nodeType !== "ai_confidence_filter") {
@@ -575,6 +601,7 @@ function EditorInner({
           onAdapterChange={setNodeAdapter}
           onConfigChange={setNodeConfigValue}
           onConfigField={setNodeConfigField}
+          onLabelChange={setNodeLabel}
         />
       ) : null}
     </div>
@@ -608,6 +635,7 @@ function NodeConfigDrawer({
   onAdapterChange,
   onConfigChange,
   onConfigField,
+  onLabelChange,
 }: {
   node: FlowNode;
   adapters: Adapter[];
@@ -618,6 +646,7 @@ function NodeConfigDrawer({
   onAdapterChange: (nodeId: string, adapterId: string | null) => void;
   onConfigChange: (nodeId: string, key: string, value: string | null) => void;
   onConfigField: (nodeId: string, key: string, value: unknown) => void;
+  onLabelChange: (nodeId: string, label: string) => void;
 }) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -632,12 +661,14 @@ function NodeConfigDrawer({
   const isRulesThreshold = node.data.nodeType === "rules_threshold";
   const isAiConfidenceFilter = node.data.nodeType === "ai_confidence_filter";
   const isValidator = node.data.nodeType === "validator";
+  const isTransformer = node.data.nodeType === "transformer";
   const hasTypeSpecificConfig =
     isAi ||
     isDocumentHandler ||
     isRulesThreshold ||
     isAiConfidenceFilter ||
-    isValidator;
+    isValidator ||
+    isTransformer;
 
   return (
     <div className="fixed inset-0 z-50 flex">
@@ -670,6 +701,15 @@ function NodeConfigDrawer({
         </header>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
+          <NodeLabelConfig node={node} onLabelChange={onLabelChange} />
+          {isAi ? (
+            <AiTaskBindingConfig
+              node={node}
+              aiTasks={aiTasks}
+              onConfigField={onConfigField}
+              onConfigChange={onConfigChange}
+            />
+          ) : null}
           {isDocumentHandler ? (
             <DocumentHandlerConfig node={node} onConfigChange={onConfigChange} />
           ) : null}
@@ -689,6 +729,12 @@ function NodeConfigDrawer({
               upstreamClassifier={upstreamClassifier}
               onConfigChange={onConfigChange}
               onConfigField={onConfigField}
+            />
+          ) : null}
+          {isTransformer ? (
+            <TransformerConfig
+              node={node}
+              onConfigChange={onConfigChange}
             />
           ) : null}
           {isAi ? (
@@ -729,6 +775,7 @@ function DocumentHandlerConfig({
   onConfigChange: (nodeId: string, key: string, value: string | null) => void;
 }) {
   const path = (node.data.config.path as string | undefined) ?? "";
+  const filename = (node.data.config.filename as string | undefined) ?? "";
   const [pathDraft, setPathDraft] = useState(path);
   const [files, setFiles] = useState<DocumentEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -768,7 +815,19 @@ function DocumentHandlerConfig({
     if (trimmed !== path) onConfigChange(node.id, "path", trimmed || null);
   };
 
+  const pickFile = (next: string | null) => {
+    onConfigChange(node.id, "filename", next);
+  };
+
+  // If the saved filename is no longer in the folder, surface it so the
+  // user knows the binding is stale.
+  const savedFilenameMissing =
+    filename !== "" && files.length > 0 && !files.some((f) => f.name === filename);
+
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+  const selectedSize = filename
+    ? files.find((f) => f.name === filename)?.size
+    : undefined;
 
   return (
     <section className="space-y-3">
@@ -792,8 +851,9 @@ function DocumentHandlerConfig({
           className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm font-mono text-zinc-900 dark:text-zinc-50"
         />
         <span className="block mt-1 text-[11px] text-zinc-500 normal-case tracking-normal">
-          Every <code>.txt</code> / <code>.md</code> file in this folder is
-          loaded at run time. Filesystem path on the backend host.
+          Filesystem path on the backend host. Supported file types:{" "}
+          <code>.txt</code>, <code>.md</code>, <code>.pdf</code>,{" "}
+          <code>.docx</code>.
         </span>
       </label>
 
@@ -803,27 +863,87 @@ function DocumentHandlerConfig({
         <p className="text-[11px] text-red-700 dark:text-red-300">{error}</p>
       ) : !path ? null : files.length === 0 ? (
         <p className="text-[11px] text-zinc-500">
-          No <code>.txt</code> or <code>.md</code> files in that directory.
+          No supported files in that directory.
         </p>
       ) : (
-        <div className="rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2">
-          <p className="text-[11px] text-zinc-500">
-            {files.length} file{files.length === 1 ? "" : "s"} ·{" "}
-            {(totalBytes / 1024).toFixed(1)} KB total will be loaded
-          </p>
-          <ul className="mt-1 space-y-0.5 text-[11px] font-mono text-zinc-700 dark:text-zinc-300">
-            {files.map((f) => (
-              <li key={f.name} className="flex justify-between gap-3">
-                <span className="truncate">{f.name}</span>
-                <span className="text-zinc-500 tabular-nums">
-                  {(f.size / 1024).toFixed(1)} KB
+        <div className="rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900">
+          <header className="px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 flex items-baseline justify-between gap-3">
+            <p className="text-[11px] uppercase tracking-wide text-zinc-500">
+              Load on run
+            </p>
+            <p className="text-[11px] text-zinc-500">
+              {filename ? (
+                <>
+                  1 of {files.length} file{files.length === 1 ? "" : "s"}
+                  {selectedSize !== undefined
+                    ? ` · ${(selectedSize / 1024).toFixed(1)} KB`
+                    : null}
+                </>
+              ) : (
+                <>
+                  All {files.length} file{files.length === 1 ? "" : "s"} ·{" "}
+                  {(totalBytes / 1024).toFixed(1)} KB
+                </>
+              )}
+            </p>
+          </header>
+          <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
+            <li>
+              <button
+                type="button"
+                onClick={() => pickFile(null)}
+                className="w-full px-3 py-1.5 flex items-center gap-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <FileRadio active={!filename} />
+                <span className="text-xs text-zinc-700 dark:text-zinc-300 italic">
+                  Load all files (combined)
                 </span>
-              </li>
-            ))}
+              </button>
+            </li>
+            {files.map((f) => {
+              const active = f.name === filename;
+              return (
+                <li key={f.name}>
+                  <button
+                    type="button"
+                    onClick={() => pickFile(f.name)}
+                    className="w-full px-3 py-1.5 flex items-center gap-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <FileRadio active={active} />
+                    <span className="flex-1 text-[11px] font-mono text-zinc-700 dark:text-zinc-300 truncate">
+                      {f.name}
+                    </span>
+                    <span className="text-[11px] text-zinc-500 tabular-nums shrink-0">
+                      {(f.size / 1024).toFixed(1)} KB
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
+          {savedFilenameMissing ? (
+            <p className="px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300 border-t border-zinc-200 dark:border-zinc-800">
+              Selected file <code>{filename}</code> is no longer in this
+              folder. Pick another (or &quot;Load all files&quot;) before
+              running.
+            </p>
+          ) : null}
         </div>
       )}
     </section>
+  );
+}
+
+function FileRadio({ active }: { active: boolean }) {
+  return (
+    <span
+      className={`inline-block w-3 h-3 rounded-full border ${
+        active
+          ? "border-zinc-900 bg-zinc-900 dark:border-zinc-50 dark:bg-zinc-50"
+          : "border-zinc-400 dark:border-zinc-600"
+      }`}
+      aria-hidden
+    />
   );
 }
 
@@ -1264,6 +1384,253 @@ function AiConfidenceFilterConfig({
   );
 }
 
+function NodeLabelConfig({
+  node,
+  onLabelChange,
+}: {
+  node: FlowNode;
+  onLabelChange: (nodeId: string, label: string) => void;
+}) {
+  const [draft, setDraft] = useState(node.data.label);
+  useEffect(() => setDraft(node.data.label), [node.data.label]);
+
+  const commit = () => {
+    const trimmed = draft.trim();
+    if (trimmed && trimmed !== node.data.label) {
+      onLabelChange(node.id, trimmed);
+    } else if (!trimmed) {
+      setDraft(node.data.label); // reject empty rename
+    }
+  };
+
+  return (
+    <section className="space-y-1">
+      <label className="block text-[11px] uppercase tracking-wide text-zinc-500">
+        Display name
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+          className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm font-medium"
+        />
+        <span className="block mt-1 text-[11px] text-zinc-500 normal-case tracking-normal">
+          Cosmetic name shown on the canvas and in the audit trail. Renaming
+          doesn&apos;t change behaviour.
+        </span>
+      </label>
+    </section>
+  );
+}
+
+function AiTaskBindingConfig({
+  node,
+  aiTasks,
+  onConfigField,
+  onConfigChange,
+}: {
+  node: FlowNode;
+  aiTasks: Task[];
+  onConfigField: (nodeId: string, key: string, value: unknown) => void;
+  onConfigChange: (nodeId: string, key: string, value: string | null) => void;
+}) {
+  const kind = node.data.nodeType; // "classifier" | "generator"
+  const compatibleTasks = aiTasks.filter((t) => t.kind === kind);
+  const otherTasks = aiTasks.filter((t) => t.kind !== kind);
+  const taskId =
+    typeof node.data.config.task_id === "string"
+      ? (node.data.config.task_id as string)
+      : "";
+  const boundTask = aiTasks.find((t) => t.id === taskId) ?? null;
+
+  const explicitSlot =
+    typeof node.data.config.output_slot === "string"
+      ? (node.data.config.output_slot as string)
+      : "";
+  const [slotDraft, setSlotDraft] = useState(explicitSlot);
+  useEffect(() => setSlotDraft(explicitSlot), [explicitSlot]);
+  const effectiveSlot =
+    explicitSlot.trim() || slugifySlot(node.data.label) || node.id;
+
+  const commitSlot = () => {
+    const trimmed = slotDraft.trim();
+    if (trimmed === explicitSlot) return;
+    onConfigChange(node.id, "output_slot", trimmed || null);
+  };
+
+  return (
+    <section className="space-y-3">
+      <h3 className="text-xs uppercase tracking-wide text-zinc-500">
+        Task binding ({kind})
+      </h3>
+      <select
+        value={taskId}
+        onChange={(e) => onConfigField(node.id, "task_id", e.target.value || null)}
+        className="block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm"
+      >
+        <option value="">(no task — pick one)</option>
+        {compatibleTasks.length > 0 ? (
+          <optgroup label={`Matching ${kind} tasks`}>
+            {compatibleTasks.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </optgroup>
+        ) : null}
+        {otherTasks.length > 0 ? (
+          <optgroup label="Other tasks (kind mismatch)">
+            {otherTasks.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} · {t.kind}
+              </option>
+            ))}
+          </optgroup>
+        ) : null}
+      </select>
+      {boundTask ? (
+        <p className="text-[11px] text-zinc-500 leading-relaxed">
+          {boundTask.description}
+        </p>
+      ) : (
+        <p className="text-[11px] text-amber-700 dark:text-amber-300">
+          Pick a Task — the node can&apos;t run without one.
+        </p>
+      )}
+
+      <label className="block text-[11px] uppercase tracking-wide text-zinc-500">
+        Output slot (optional)
+        <input
+          value={slotDraft}
+          onChange={(e) => setSlotDraft(e.target.value)}
+          onBlur={commitSlot}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitSlot();
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+          placeholder={slugifySlot(node.data.label) || node.id}
+          className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm font-mono"
+        />
+        <span className="block mt-1 text-[11px] text-zinc-500 normal-case tracking-normal">
+          Run-state key this node writes to (read by downstream prompts as{" "}
+          <code>{`{${effectiveSlot}}`}</code> and by the Transformer node).
+          Defaults to the slugified display name; pin it explicitly if you
+          plan to rename the node later.
+        </span>
+      </label>
+    </section>
+  );
+}
+
+function TransformerConfig({
+  node,
+  onConfigChange,
+}: {
+  node: FlowNode;
+  onConfigChange: (nodeId: string, key: string, value: string | null) => void;
+}) {
+  const format = (node.data.config.format as string | undefined) ?? "json";
+  const sourceField =
+    (node.data.config.source_field as string | undefined) ?? "";
+  const outputPath = (node.data.config.output_path as string | undefined) ?? "";
+
+  const [sourceDraft, setSourceDraft] = useState(sourceField);
+  const [pathDraft, setPathDraft] = useState(outputPath);
+
+  useEffect(() => setSourceDraft(sourceField), [sourceField]);
+  useEffect(() => setPathDraft(outputPath), [outputPath]);
+
+  const commitSource = () => {
+    const trimmed = sourceDraft.trim();
+    if (trimmed !== sourceField) {
+      onConfigChange(node.id, "source_field", trimmed || null);
+    }
+  };
+  const commitPath = () => {
+    const trimmed = pathDraft.trim();
+    if (trimmed !== outputPath) {
+      onConfigChange(node.id, "output_path", trimmed || null);
+    }
+  };
+
+  return (
+    <section className="space-y-3">
+      <h3 className="text-xs uppercase tracking-wide text-zinc-500">
+        Transformer
+      </h3>
+
+      <label className="block text-[11px] uppercase tracking-wide text-zinc-500">
+        Output format
+        <select
+          value={format}
+          onChange={(e) => onConfigChange(node.id, "format", e.target.value)}
+          className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm"
+        >
+          <option value="json">JSON</option>
+          <option value="csv">CSV (table)</option>
+          <option value="markdown">Markdown</option>
+        </select>
+      </label>
+
+      <label className="block text-[11px] uppercase tracking-wide text-zinc-500">
+        Source state field
+        <input
+          value={sourceDraft}
+          onChange={(e) => setSourceDraft(e.target.value)}
+          onBlur={commitSource}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitSource();
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+          placeholder="e.g. clauses_list, mrel_decision, validation_result"
+          className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm font-mono"
+        />
+        <span className="block mt-1 text-[11px] text-zinc-500 normal-case tracking-normal">
+          Name of the run-state slot to render. Common slots:{" "}
+          <code>clauses</code>, <code>clauses_list</code>,{" "}
+          <code>mrel_decision</code>, <code>instrument_classification</code>,{" "}
+          <code>validation_result</code>, <code>document_text</code>.
+        </span>
+      </label>
+
+      <label className="block text-[11px] uppercase tracking-wide text-zinc-500">
+        Save copy to directory (optional)
+        <input
+          value={pathDraft}
+          onChange={(e) => setPathDraft(e.target.value)}
+          onBlur={commitPath}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitPath();
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+          placeholder="C:\\path\\to\\artifacts (leave blank to skip)"
+          className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm font-mono"
+        />
+        <span className="block mt-1 text-[11px] text-zinc-500 normal-case tracking-normal">
+          Filesystem path on the backend host. Filename is{" "}
+          <code>{`{run_id}_{node_id}.{ext}`}</code>. Always available for
+          download from the run page regardless of this setting.
+        </span>
+      </label>
+    </section>
+  );
+}
+
 function AdapterBindingConfig({
   node,
   adapters,
@@ -1275,9 +1642,17 @@ function AdapterBindingConfig({
   aiTasks: Task[];
   onAdapterChange: (nodeId: string, adapterId: string | null) => void;
 }) {
-  const compatible = adapters.filter((a) => a.taskType === node.data.nodeType);
-  const incompatible = adapters.filter((a) => a.taskType !== node.data.nodeType);
-  const nodeTask = aiTasks.find((t) => t.id === node.data.nodeType) ?? null;
+  const taskId =
+    typeof node.data.config.task_id === "string"
+      ? (node.data.config.task_id as string)
+      : "";
+  const boundTask = aiTasks.find((t) => t.id === taskId) ?? null;
+  const compatible = taskId
+    ? adapters.filter((a) => a.taskType === taskId)
+    : [];
+  const incompatible = taskId
+    ? adapters.filter((a) => a.taskType !== taskId)
+    : adapters;
 
   return (
     <section className="space-y-2">
@@ -1285,16 +1660,23 @@ function AdapterBindingConfig({
         <h3 className="text-xs uppercase tracking-wide text-zinc-500">
           Adapter binding
         </h3>
-        <TaskChip task={nodeTask} taskType={node.data.nodeType} />
+        <TaskChip task={boundTask} taskType={taskId || node.data.nodeType} />
       </div>
+      {!taskId ? (
+        <p className="text-[11px] text-zinc-500 italic">
+          Pick a Task above first — adapters are filtered by their declared
+          task type.
+        </p>
+      ) : null}
       <select
         value={node.data.adapterId ?? ""}
         onChange={(e) => onAdapterChange(node.id, e.target.value || null)}
         className="block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm"
+        disabled={!taskId}
       >
         <option value="">(no adapter)</option>
         {compatible.length > 0 ? (
-          <optgroup label={`Matching ${node.data.nodeType}`}>
+          <optgroup label={`Matching ${taskId}`}>
             {compatible.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name} v{a.version} · {a.baseModel}

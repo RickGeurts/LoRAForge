@@ -11,12 +11,15 @@ isn't a regulatory decision source — it's an audit-relevant intermediate.
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from pathlib import Path
+
 from app.models.adapter import Adapter
-from app.models.run import RunOutput, TraceEntry, TraceStatus
+from app.models.run import RunOutput, TraceArtifact, TraceEntry, TraceStatus
 from app.models.task import Task
 from app.models.workflow import Workflow, WorkflowNode
 from app.services import (
@@ -24,6 +27,7 @@ from app.services import (
     document_loader,
     ollama_client,
     rule_engine,
+    transformer,
 )
 
 _NODE_STEP_MS = 30
@@ -32,32 +36,71 @@ _AI_SYSTEM_PROMPT = (
     "You are a regulatory analysis assistant for bank resolution workflows. "
     "Be concise and factual. Reply in 1-2 short sentences. Do not speculate."
 )
+# When the rendered prompt would push past a small-model context window,
+# we map-reduce: chunk `document_text`, run the prompt per chunk, concat
+# the results. ~24K chars ≈ 6K tokens, well under any modern model's
+# context and small enough that even a 3-8B base model engages with the
+# whole chunk instead of refusing.
+_AI_INPUT_CHAR_BUDGET = 24_000
+# Overlap so a clause that straddles a chunk boundary still appears in
+# one chunk's window in full.
+_AI_CHUNK_OVERLAP = 1_000
 
-# Each node type's response goes into the run-state under this slot, so
-# downstream nodes can reference it from their prompt templates with
-# {clauses}, {mrel_decision}, etc.
+# Output slots for the deterministic node types. Generic AI nodes
+# (classifier / generator) compute their slot per-node from the user's
+# label / explicit override — see _resolve_ai_output_slot.
 _OUTPUT_SLOTS: dict[str, str] = {
     "clause_extractor": "clauses",
-    "mrel_classifier": "mrel_decision",
-    "instrument_classifier": "instrument_classification",
     "pdf_extractor": "pdf_text",
     "validator": "validation_result",
 }
+
+_AI_GENERIC_TYPES: frozenset[str] = frozenset({"classifier", "generator"})
+
+
+def _slugify_slot(text: str) -> str:
+    """Lowercase, ascii-safe identifier suitable as a state-dict key."""
+    cleaned = re.sub(r"[^a-z0-9_]+", "_", (text or "").lower()).strip("_")
+    return cleaned
+
+
+def _resolve_ai_output_slot(node: WorkflowNode) -> str:
+    """Pick the run-state slot a generic AI node should write into.
+
+    Priority: explicit `config.output_slot` → slugified label → node id.
+    Letting users pin an explicit slot means renaming a node for
+    cosmetics doesn't break downstream prompt templates.
+    """
+    config = node.config or {}
+    explicit = config.get("output_slot")
+    if isinstance(explicit, str) and explicit.strip():
+        return _slugify_slot(explicit) or node.id
+    slug = _slugify_slot(node.label)
+    return slug or node.id
 
 
 def _load_documents(
     node: WorkflowNode, inputs: dict[str, Any]
 ) -> tuple[str | None, list[document_loader.LoadedDocument], str | None]:
-    """Load every supported file from the node's configured path.
+    """Load documents from the node's configured path.
+
+    With `config.filename` set, loads only that one file — useful when the
+    folder holds multiple prospectuses but the workflow should process one
+    at a time. Without it, loads every supported file in the folder.
 
     Returns (path, documents, error). `documents` is empty on error.
     """
     config = node.config or {}
     path = (config.get("path") or inputs.get("document_path") or "").strip()
+    filename = str(config.get("filename") or "").strip()
     if not path:
         return None, [], "no path configured"
     try:
-        docs = document_loader.read_all_files(path)
+        if filename:
+            text = document_loader.read_file(path, filename)
+            docs = [document_loader.LoadedDocument(filename=filename, text=text)]
+        else:
+            docs = document_loader.read_all_files(path)
     except document_loader.DocumentLoaderError as exc:
         return path, [], str(exc)
     if not docs:
@@ -94,30 +137,6 @@ def _strip_adapter_prefix(summary: str) -> str:
     if summary.startswith("[") and "] " in summary:
         return summary.split("] ", 1)[1]
     return summary
-
-
-def _parse_eligibility_label(text: str) -> str | None:
-    """Pull 'eligible' / 'not_eligible' out of a free-form AI response.
-
-    Trained adapters emit '<label> — <rationale>' verbatim, untrained
-    bases ramble; the ordering below covers both. Returns None if no
-    label can be identified.
-    """
-    cleaned = _strip_adapter_prefix(text).strip().lower()
-    head = cleaned.lstrip(" *_-")
-    if head.startswith(("not_eligible", "not-eligible", "not eligible")):
-        return "not_eligible"
-    if head.startswith("eligible"):
-        return "eligible"
-    # Fall back to a substring scan when the model buries the verdict
-    # inside a longer response.
-    if "not eligible" in cleaned or "not_eligible" in cleaned:
-        return "not_eligible"
-    if "mrel-eligible" in cleaned or "mrel eligible" in cleaned:
-        return "eligible"
-    if "eligible" in cleaned:
-        return "eligible"
-    return None
 
 
 def _topological_order(workflow: Workflow) -> list[WorkflowNode]:
@@ -165,8 +184,8 @@ def _mock_summary(node: WorkflowNode, inputs: dict[str, Any]) -> tuple[TraceStat
             "ok",
             "Found 3 clauses: subordination (§4.2), ranking (§5.1), maturity (§6.1).",
         ),
-        "mrel_classifier": ("ok", "Classified as MREL-eligible (0.87)."),
-        "instrument_classifier": ("ok", "Classified as Tier 2 capital instrument (0.82)."),
+        "classifier": ("ok", "Classified (mock — Ollama unavailable)."),
+        "generator": ("ok", "Generated text (mock — Ollama unavailable)."),
         "validator": ("ok", "Checked 5 regulatory rules — all passed."),
         "rules_threshold": ("ok", "Validation 0.87 ≥ threshold 0.80 → passed."),
         "ai_confidence_filter": ("ok", "AI probe unavailable (mock)."),
@@ -240,6 +259,11 @@ def _run_ai_node(
 ) -> tuple[TraceStatus, str, str | None, int | None, int | None]:
     """Call Ollama for AI nodes, falling back to the mock summary on failure.
 
+    When the prompt template references {document_text} and the document
+    is larger than the chunk budget, dispatches to a map-reduce pass so
+    the model engages with each chunk separately instead of refusing on
+    a wall-of-text input.
+
     `task` is the resolved Task for this node (its prompt template is the
     source of truth). `prefix` lets the caller prepend a short note (e.g.
     base-model fallback warning) to the rendered summary. Returns
@@ -249,6 +273,14 @@ def _run_ai_node(
     if not template:
         status, summary = _mock_summary(node, inputs)
         return status, prefix + summary, None, None, None
+
+    chunk_chars, overlap = _chunk_params(node)
+    doc_text = str(inputs.get("document_text") or "")
+    if "{document_text}" in template and len(doc_text) > chunk_chars:
+        return _run_ai_node_chunked(
+            node, inputs, model, task,
+            prefix=prefix, chunk_chars=chunk_chars, overlap=overlap,
+        )
 
     format_inputs = _PermissiveInputs(inputs)
     format_inputs.setdefault("document", "the input document")
@@ -268,6 +300,122 @@ def _run_ai_node(
     )
 
 
+def _chunk_params(node: WorkflowNode) -> tuple[int, int]:
+    """Per-node chunk size + overlap with sensible defaults.
+
+    Lets a power user override on a node-by-node basis via config without
+    needing a default UI surface.
+    """
+    config = node.config or {}
+    raw_chars = config.get("chunk_chars")
+    raw_overlap = config.get("chunk_overlap")
+    chunk_chars = _AI_INPUT_CHAR_BUDGET
+    overlap = _AI_CHUNK_OVERLAP
+    try:
+        if raw_chars is not None:
+            chunk_chars = max(2_000, int(raw_chars))
+    except (TypeError, ValueError):
+        pass
+    try:
+        if raw_overlap is not None:
+            overlap = max(0, int(raw_overlap))
+    except (TypeError, ValueError):
+        pass
+    overlap = min(overlap, chunk_chars // 2)  # safety: never overlap more than half
+    return chunk_chars, overlap
+
+
+def _split_document_text(text: str, chunk_chars: int, overlap: int) -> list[str]:
+    """Sliding-window chunker. Returns the original text in one piece if
+    it already fits."""
+    if len(text) <= chunk_chars:
+        return [text]
+    step = max(1, chunk_chars - overlap)
+    chunks: list[str] = []
+    start = 0
+    while start < len(text):
+        end = min(start + chunk_chars, len(text))
+        chunks.append(text[start:end])
+        if end >= len(text):
+            break
+        start += step
+    return chunks
+
+
+def _run_ai_node_chunked(
+    node: WorkflowNode,
+    inputs: dict[str, Any],
+    model: str | None,
+    task: Task | None,
+    *,
+    prefix: str = "",
+    chunk_chars: int,
+    overlap: int,
+) -> tuple[TraceStatus, str, str | None, int | None, int | None]:
+    """Map-reduce a {document_text}-templated prompt over chunks.
+
+    Runs the prompt against each chunk sequentially (parallel doesn't help
+    a single local Ollama process), concatenates the per-chunk responses
+    with chunk markers so downstream nodes / the user can see which chunk
+    produced which extraction.
+    """
+    template = task.prompt_template if task else ""
+    doc_text = str(inputs.get("document_text") or "")
+    chunks = _split_document_text(doc_text, chunk_chars, overlap)
+
+    chunk_outputs: list[str] = []
+    failures: list[str] = []
+    used_model: str | None = None
+    total_tokens = 0
+    total_latency = 0
+
+    for idx, chunk in enumerate(chunks, start=1):
+        chunk_inputs = {**inputs, "document_text": chunk}
+        format_inputs = _PermissiveInputs(chunk_inputs)
+        format_inputs.setdefault("document", "the input document")
+        prompt = template.format_map(format_inputs)
+        result = ollama_client.generate(
+            prompt, system=_AI_SYSTEM_PROMPT, model=model
+        )
+        marker = f"--- chunk {idx}/{len(chunks)} ---"
+        if result.stub or not result.response:
+            failures.append(f"chunk {idx} ({result.error or 'no response'})")
+            chunk_outputs.append(f"{marker}\n[chunk skipped]")
+            continue
+        used_model = result.model or used_model
+        total_tokens += result.total_tokens or 0
+        total_latency += result.latency_ms or 0
+        chunk_outputs.append(f"{marker}\n{result.response.strip()}")
+
+    aggregate = "\n\n".join(chunk_outputs)
+    note = (
+        f"[map-reduce: {len(chunks)} chunks × {chunk_chars:,} chars "
+        f"(overlap {overlap}) over {len(doc_text):,} chars]"
+    )
+    summary = f"{prefix}{note} {aggregate}".strip()
+
+    if failures and not aggregate.strip("- chunk /\n[skipped]0123456789 "):
+        # Every chunk failed → degrade to mock so the run isn't poisoned
+        # by an empty extraction silently.
+        status, mock = _mock_summary(node, inputs)
+        return (
+            "warn",
+            f"{prefix}{note} all chunks failed: {'; '.join(failures)} → {mock}",
+            used_model,
+            total_tokens or None,
+            total_latency or None,
+        )
+
+    status: TraceStatus = "warn" if failures else "ok"
+    return (
+        status,
+        summary,
+        used_model,
+        total_tokens or None,
+        total_latency or None,
+    )
+
+
 def _decision_from_trace(
     trace: list[TraceEntry],
     types: set[str],
@@ -278,7 +426,8 @@ def _decision_from_trace(
     Deterministic rules win when the Validator ran — that's the audit
     story. The AI verdict is informational and still appears in the
     trace, but it doesn't override a rule-based fail. When no Validator
-    ran, fall back to parsing the AI classifier's output.
+    ran, fall back to the most recent AI step's headline so generic
+    classifier / generator nodes still produce something sensible.
     """
     validation = state.get("validation_result") or None
     if isinstance(validation, dict) and validation.get("rules"):
@@ -289,22 +438,13 @@ def _decision_from_trace(
             return "Validation passed", score
         return "Validation failed", score
 
-    for entry in trace:
-        if entry.node_type == "mrel_classifier" and entry.status != "warn":
-            label = _parse_eligibility_label(entry.summary)
-            if label == "eligible":
-                return "MREL-eligible", 0.90
-            if label == "not_eligible":
-                return "MREL-not-eligible", 0.90
-        if entry.node_type == "instrument_classifier" and entry.status != "warn":
+    for entry in reversed(trace):
+        if entry.group == "ai" and entry.status != "warn":
             cleaned = _strip_adapter_prefix(entry.summary).strip()
             if cleaned:
-                return cleaned.split(".")[0][:80], 0.85
+                head = cleaned.splitlines()[0].strip()
+                return head[:80] or "Processed", 0.85
 
-    if "mrel_classifier" in types:
-        return "MREL-eligible", 0.87
-    if "instrument_classifier" in types:
-        return "Tier 2 capital instrument", 0.82
     if "clause_extractor" in types:
         return "3 clauses extracted", 0.91
     return "Processed", 0.80
@@ -365,6 +505,7 @@ def execute_workflow(
     use_ollama: bool | None = None,
     adapters: dict[str, Adapter] | None = None,
     tasks: dict[str, Task] | None = None,
+    run_id: str | None = None,
 ) -> tuple[str, RunOutput, list[TraceEntry], datetime]:
     """Run a workflow against inputs.
 
@@ -690,6 +831,42 @@ def execute_workflow(
             )
             continue
 
+        # Transformer renders one slot of the run state into JSON / CSV /
+        # Markdown and attaches the rendered payload to the trace entry as
+        # an artifact. Optionally writes the same payload to disk at the
+        # configured output_path.
+        if node.type == "transformer":
+            artifact, status, summary = _run_transformer_node(
+                node, state, run_id=run_id, started_at=node_started
+            )
+            step_ms = _NODE_STEP_MS
+            cursor = cursor + timedelta(milliseconds=step_ms)
+            trace.append(
+                TraceEntry(
+                    nodeId=node.id,
+                    nodeType=node.type,
+                    label=node.label,
+                    group=node.group,
+                    status=status,
+                    summary=summary,
+                    startedAt=node_started,
+                    finishedAt=cursor,
+                    model=None,
+                    totalTokens=None,
+                    latencyMs=None,
+                    adapterId=adapter_id,
+                    adapterVersion=adapter_version,
+                    artifact=artifact,
+                )
+            )
+            continue
+
+        # Resolve the Task that drives prompt rendering. For the new
+        # generic AI node types (classifier / generator), the binding lives
+        # in node.config.task_id — the user picks any compatible Task in
+        # the drawer, decoupled from node.type.
+        task = _resolve_task_for_node(node, tasks)
+
         if (
             node.group == "ai"
             and adapter is not None
@@ -698,7 +875,6 @@ def execute_workflow(
             # Trained LoRA bound — route through HF inference. Bypasses the
             # Ollama installed-models check entirely; the adapter knows its
             # own base model.
-            task = tasks.get(node.type)
             status, summary, model, tokens, latency_ms = _run_hf_node(
                 node, state, adapter, task
             )
@@ -707,7 +883,6 @@ def execute_workflow(
             base_model, status_override, prefix = _resolve_ai_model(
                 node, adapter, fallback_model, installed_names
             )
-            task = tasks.get(node.type)
             status, summary, model, tokens, latency_ms = _run_ai_node(
                 node, state, base_model, task, prefix=prefix
             )
@@ -730,7 +905,10 @@ def execute_workflow(
         # well-known slot so downstream nodes can consume it. The summary
         # carries the [adapter ...] prefix; strip it so prompt templates
         # render with just the model output.
-        slot = _OUTPUT_SLOTS.get(node.type)
+        if node.type in _AI_GENERIC_TYPES:
+            slot = _resolve_ai_output_slot(node)
+        else:
+            slot = _OUTPUT_SLOTS.get(node.type)
         if slot:
             state[slot] = _strip_adapter_prefix(summary)
 
@@ -760,6 +938,130 @@ def execute_workflow(
         else "completed"
     )
     return final_status, output, trace, cursor
+
+
+def _resolve_task_for_node(
+    node: WorkflowNode, tasks: dict[str, Task]
+) -> Task | None:
+    """Pick the Task that drives this node's prompt rendering.
+
+    Generic AI nodes carry a `task_id` in their config (the user picks a
+    Task in the drawer). Other node types still resolve by node.type so
+    legacy nodes (e.g. clause_extractor) and the validator continue to
+    work without change.
+    """
+    if node.type in _AI_GENERIC_TYPES:
+        task_id = (node.config or {}).get("task_id")
+        if isinstance(task_id, str) and task_id:
+            return tasks.get(task_id)
+        return None
+    return tasks.get(node.type)
+
+
+def _safe_filename_segment(value: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_" else "_" for c in value)[:64]
+
+
+def _run_transformer_node(
+    node: WorkflowNode,
+    state: dict[str, Any],
+    *,
+    run_id: str | None,
+    started_at: datetime,
+) -> tuple[TraceArtifact | None, TraceStatus, str]:
+    """Render the configured state slot and (optionally) write to disk.
+
+    Status is `warn` when the source slot is missing or the disk write
+    fails — the artifact still gets attached so the user can inspect /
+    download what was rendered. Returns (artifact, status, summary).
+    """
+    config = node.config or {}
+    source_field = str(config.get("source_field") or "").strip()
+    fmt = transformer.normalise_format(config.get("format"))
+    output_path = str(config.get("output_path") or "").strip()
+
+    if not source_field:
+        return None, "warn", "Transformer skipped: no source_field configured."
+
+    if source_field not in state:
+        rendered = transformer.render(None, fmt)
+        warning = (
+            f"Transformer source field '{source_field}' not in run state — "
+            "rendered an empty payload."
+        )
+        artifact = _build_artifact(
+            node, fmt, rendered, source_field, run_id, started_at, output_path=None
+        )
+        return artifact, "warn", warning
+
+    value = state[source_field]
+    rendered = transformer.render(value, fmt)
+    saved_path: str | None = None
+    write_error: str | None = None
+
+    if output_path:
+        try:
+            target_dir = Path(output_path)
+            target_dir.mkdir(parents=True, exist_ok=True)
+            filename = _artifact_filename(node, fmt, run_id, started_at)
+            full = target_dir / filename
+            full.write_text(rendered.content, encoding="utf-8")
+            saved_path = str(full)
+        except OSError as exc:
+            write_error = str(exc)
+
+    artifact = _build_artifact(
+        node, fmt, rendered, source_field, run_id, started_at, output_path=saved_path
+    )
+    if write_error:
+        return (
+            artifact,
+            "warn",
+            (
+                f"Rendered '{source_field}' as {fmt} ({len(rendered.content):,} bytes) "
+                f"but disk write to {output_path!r} failed: {write_error}"
+            ),
+        )
+    save_note = f" → {saved_path}" if saved_path else ""
+    return (
+        artifact,
+        "ok",
+        f"Rendered '{source_field}' as {fmt} ({len(rendered.content):,} bytes){save_note}.",
+    )
+
+
+def _artifact_filename(
+    node: WorkflowNode,
+    fmt: transformer.Format,
+    run_id: str | None,
+    started_at: datetime,
+) -> str:
+    stem_parts = [
+        run_id or started_at.strftime("%Y%m%d_%H%M%S"),
+        _safe_filename_segment(node.id),
+    ]
+    return f"{'_'.join(stem_parts)}.{transformer._FORMAT_EXT[fmt]}"
+
+
+def _build_artifact(
+    node: WorkflowNode,
+    fmt: transformer.Format,
+    rendered: transformer.Rendered,
+    source_field: str,
+    run_id: str | None,
+    started_at: datetime,
+    *,
+    output_path: str | None,
+) -> TraceArtifact:
+    filename = _artifact_filename(node, fmt, run_id, started_at)
+    return TraceArtifact(
+        format=fmt,
+        filename=filename,
+        contentType=rendered.content_type,
+        content=rendered.content,
+        savedPath=output_path,
+        byteSize=len(rendered.content.encode("utf-8")),
+    )
 
 
 def _resolve_ai_model(

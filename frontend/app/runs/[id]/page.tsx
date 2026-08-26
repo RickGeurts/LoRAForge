@@ -2,7 +2,54 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { PageHeader } from "@/components/page-header";
-import { api, type TraceEntry, type RunStatus } from "@/lib/api";
+import {
+  api,
+  type TraceArtifact,
+  type TraceEntry,
+  type RunStatus,
+} from "@/lib/api";
+
+const PREVIEW_CHAR_LIMIT = 4000;
+
+function ArtifactPreview({
+  runId,
+  nodeId,
+  artifact,
+}: {
+  runId: string;
+  nodeId: string;
+  artifact: TraceArtifact;
+}) {
+  const truncated = artifact.content.length > PREVIEW_CHAR_LIMIT;
+  const preview = truncated
+    ? artifact.content.slice(0, PREVIEW_CHAR_LIMIT)
+    : artifact.content;
+  const sizeKb = (artifact.byteSize / 1024).toFixed(1);
+  return (
+    <div className="mt-2 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 overflow-hidden">
+      <div className="px-3 py-1.5 flex items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 text-[11px]">
+        <span className="font-mono text-zinc-700 dark:text-zinc-300 truncate">
+          {artifact.filename}
+          <span className="text-zinc-500"> · {artifact.format} · {sizeKb} KB</span>
+          {artifact.savedPath ? (
+            <span className="text-zinc-500"> · saved to {artifact.savedPath}</span>
+          ) : null}
+        </span>
+        <a
+          href={api.artifactUrl(runId, nodeId)}
+          download={artifact.filename}
+          className="shrink-0 text-zinc-700 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-50 underline"
+        >
+          Download
+        </a>
+      </div>
+      <pre className="px-3 py-2 text-[11px] font-mono text-zinc-800 dark:text-zinc-200 overflow-x-auto max-h-72 whitespace-pre-wrap">
+        {preview}
+        {truncated ? `\n\n… (${artifact.content.length - PREVIEW_CHAR_LIMIT} more chars — download for full content)` : ""}
+      </pre>
+    </div>
+  );
+}
 
 const STATUS_TONE: Record<RunStatus, string> = {
   completed: "bg-green-100 text-green-800 dark:bg-green-950/40 dark:text-green-300",
@@ -202,6 +249,13 @@ export default async function RunDetailPage({
                         </>
                       ) : null}
                     </p>
+                    {entry.artifact ? (
+                      <ArtifactPreview
+                        runId={run.id}
+                        nodeId={entry.nodeId}
+                        artifact={entry.artifact}
+                      />
+                    ) : null}
                   </div>
                 </li>
               ))}

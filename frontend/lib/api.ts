@@ -71,6 +71,17 @@ export type RunStatus =
 
 export type TraceStatus = "ok" | "warn" | "error";
 
+export type TransformerFormat = "json" | "csv" | "markdown";
+
+export type TraceArtifact = {
+  format: TransformerFormat | string;
+  filename: string;
+  contentType: string;
+  content: string;
+  savedPath: string | null;
+  byteSize: number;
+};
+
 export type TraceEntry = {
   nodeId: string;
   nodeType: string;
@@ -85,6 +96,7 @@ export type TraceEntry = {
   latencyMs: number | null;
   adapterId: string | null;
   adapterVersion: string | null;
+  artifact?: TraceArtifact | null;
 };
 
 export type Run = {
@@ -306,6 +318,8 @@ export const api = {
 
   createRun: (payload: RunCreate) => request<Run>("/runs", json(payload)),
   deleteRun: (id: string) => requestVoid(`/runs/${id}`, { method: "DELETE" }),
+  artifactUrl: (runId: string, nodeId: string) =>
+    `${API_BASE_URL}/runs/${runId}/artifacts/${nodeId}`,
 
   datasets: () => request<Dataset[]>("/datasets"),
   dataset: (id: string) => request<Dataset>(`/datasets/${id}`),

@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlmodel import Session, select
 
 from app.db import get_session
@@ -52,16 +52,20 @@ def create_run(
     tasks = {
         row.id: row.to_api() for row in session.exec(select(TaskTable)).all()
     }
+    # Mint the id up front so Transformer artifacts can stamp the run id
+    # into their filenames at execution time.
+    run_id = f"run_{uuid.uuid4().hex[:12]}"
     final_status, output, trace, finished_at = execute_workflow(
         workflow,
         payload.inputs,
         started_at=started_at,
         adapters=adapters,
         tasks=tasks,
+        run_id=run_id,
     )
 
     run = Run(
-        id=f"run_{uuid.uuid4().hex[:12]}",
+        id=run_id,
         workflowId=payload.workflow_id,
         workflowVersion=workflow.version,
         status=final_status,
@@ -85,3 +89,36 @@ def delete_run(run_id: str, session: Session = Depends(get_session)) -> None:
         raise HTTPException(status_code=404, detail="Run not found")
     session.delete(row)
     session.commit()
+
+
+@router.get("/{run_id}/artifacts/{node_id}")
+def download_artifact(
+    run_id: str, node_id: str, session: Session = Depends(get_session)
+) -> Response:
+    """Serve a Transformer node's rendered output as a file download.
+
+    Reads the artifact straight off the trace JSON column — the renderer
+    embedded the full content there at run time, so no separate file
+    store is needed.
+    """
+    row = session.get(RunTable, run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    for entry in row.trace or []:
+        if entry.get("node_id") != node_id:
+            continue
+        artifact = entry.get("artifact")
+        if not artifact:
+            break
+        return Response(
+            content=artifact["content"],
+            media_type=artifact.get("content_type", "application/octet-stream"),
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{artifact["filename"]}"'
+                )
+            },
+        )
+    raise HTTPException(
+        status_code=404, detail="Artifact not found for that node in this run"
+    )

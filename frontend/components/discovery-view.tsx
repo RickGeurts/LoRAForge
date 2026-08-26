@@ -44,6 +44,7 @@ export function DiscoveryView({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const live = run?.status === "queued" || run?.status === "running";
 
@@ -118,6 +119,66 @@ export function DiscoveryView({
       await refresh();
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "Could not stop.");
+    }
+    setBusy(false);
+  };
+
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  /** The common shape of a sweep: one right page per bank, plus
+   *  near-misses from the same site. Selecting the top-scoring
+   *  candidate per institution turns that into two clicks. */
+  const selectBestPerBank = () => {
+    const best = new Map<string, SourceCandidate>();
+    for (const c of pending) {
+      const cur = best.get(c.institutionId);
+      if (!cur || c.score > cur.score) best.set(c.institutionId, c);
+    }
+    setSelected(new Set([...best.values()].map((c) => c.id)));
+  };
+
+  const selectRest = () => {
+    const best = new Map<string, SourceCandidate>();
+    for (const c of pending) {
+      const cur = best.get(c.institutionId);
+      if (!cur || c.score > cur.score) best.set(c.institutionId, c);
+    }
+    const bestIds = new Set([...best.values()].map((c) => c.id));
+    setSelected(new Set(pending.filter((c) => !bestIds.has(c.id)).map((c) => c.id)));
+  };
+
+  const decideSelected = async (decision: "approved" | "rejected") => {
+    const who = reviewer.trim();
+    if (!who) {
+      setMessage("Enter your name — decisions are recorded against it.");
+      return;
+    }
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    if (!window.confirm(`${decision === "approved" ? "Approve" : "Reject"} ${ids.length} page(s)?`)) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const r = await api.decideSourceCandidates(ids, {
+        decision,
+        reviewer: who,
+        maxDepth: 2,
+        maxPages: 300,
+      });
+      setSelected(new Set());
+      setMessage(
+        `${r.decided} page(s) ${r.decision}` +
+          (r.sourcesCreated ? `; ${r.sourcesCreated} crawl source(s) registered.` : "."),
+      );
+      await refresh();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Could not save.");
     }
     setBusy(false);
   };
@@ -305,12 +366,55 @@ export function DiscoveryView({
             </Link>{" "}
             to train the classifier that ranks the next sweep.
           </p>
-          <input
-            value={reviewer}
-            onChange={(e) => setReviewer(e.target.value)}
-            placeholder="Your name"
-            className="mt-3 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1 text-xs w-40"
-          />
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <input
+              value={reviewer}
+              onChange={(e) => setReviewer(e.target.value)}
+              placeholder="Your name"
+              className="rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2 py-1 text-xs w-32"
+            />
+            <button
+              type="button"
+              onClick={selectBestPerBank}
+              disabled={pending.length === 0}
+              className="text-xs px-2 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-50"
+            >
+              Select best per bank
+            </button>
+            <button
+              type="button"
+              onClick={selectRest}
+              disabled={pending.length === 0}
+              className="text-xs px-2 py-1 rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-50"
+            >
+              Select the rest
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelected(new Set())}
+              disabled={selected.size === 0}
+              className="text-xs px-2 py-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-50 disabled:opacity-50"
+            >
+              Clear
+            </button>
+            <span className="flex-1" />
+            <button
+              type="button"
+              onClick={() => decideSelected("approved")}
+              disabled={busy || selected.size === 0}
+              className="text-xs px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+            >
+              Approve {selected.size || ""}
+            </button>
+            <button
+              type="button"
+              onClick={() => decideSelected("rejected")}
+              disabled={busy || selected.size === 0}
+              className="text-xs px-2.5 py-1 rounded-md border border-red-300 dark:border-red-900/60 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
+            >
+              Reject {selected.size || ""}
+            </button>
+          </div>
           {message ? (
             <p className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">
               {message}
@@ -327,7 +431,19 @@ export function DiscoveryView({
         ) : (
           <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
             {[...pending, ...decided].map((c) => (
-              <li key={c.id} className="px-5 py-4">
+              <li key={c.id} className="px-5 py-4 flex items-start gap-3">
+                {c.status === "pending" ? (
+                  <input
+                    type="checkbox"
+                    checked={selected.has(c.id)}
+                    onChange={() => toggle(c.id)}
+                    className="mt-1.5"
+                    aria-label={`Select ${c.url}`}
+                  />
+                ) : (
+                  <span className="w-3.5" />
+                )}
+                <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-3">
                   <p className="text-sm text-zinc-900 dark:text-zinc-50 truncate">
                     {c.institutionName}
@@ -403,6 +519,7 @@ export function DiscoveryView({
                     ) : null}
                   </p>
                 )}
+                </div>
               </li>
             ))}
           </ul>

@@ -110,6 +110,10 @@ class CrawlLimits:
 @dataclass
 class CrawlStats:
     pages_visited: int = 0
+    # Pages that actually returned parseable HTML. A 503 bot-block still
+    # counts as visited, so "did this entry point work?" has to be asked
+    # of this counter, not that one.
+    pages_ok: int = 0
     pages_queued: int = 0
     documents_found: int = 0
     bytes_downloaded: int = 0
@@ -269,9 +273,11 @@ class Spider:
         *,
         root_url: str,
         limits: CrawlLimits,
+        extra_seeds: Iterable[str] | None = None,
         on_event: Callable[[str, str, str | None], None] | None = None,
         on_progress: Callable[["CrawlStats"], None] | None = None,
         on_page: Callable[["FetchedPage"], None] | None = None,
+        prioritise: Callable[[str], bool] | None = None,
         should_stop: Callable[[], bool] | None = None,
     ) -> None:
         parsed = urlparse(root_url)
@@ -288,6 +294,11 @@ class Spider:
             )
 
         self.root_url = root_url
+        # Additional depth-0 entry points, crawled in the same pass. Source
+        # discovery seeds the likely IR paths alongside the homepage: a
+        # breadth-first walk from the homepage alone often spends its whole
+        # page budget on nav links without ever reaching /investor-relations.
+        self.extra_seeds = [u for u in (extra_seeds or []) if u]
         self.limits = limits
         self._on_event = on_event or (lambda kind, message, url: None)
         # Called after every page, event or not. Most pages produce no
@@ -299,6 +310,10 @@ class Spider:
         # pages (it wants PDFs); source discovery judges the pages
         # themselves and ignores the PDFs.
         self._on_page = on_page or (lambda page: None)
+        # Links this returns True for jump the queue. A bank site links
+        # dozens of product pages from its homepage; a fixed page budget
+        # spent breadth-first rarely reaches the investor section at all.
+        self._prioritise = prioritise or (lambda url: False)
         self._should_stop = should_stop or (lambda: False)
         self.stats = CrawlStats()
 
@@ -399,6 +414,12 @@ class Spider:
         started = time.monotonic()
         frontier: deque[tuple[str, int]] = deque([(self.root_url, 0)])
         self._seen_urls.add(urldefrag(self.root_url).url)
+        for seed in self.extra_seeds:
+            normalised = urldefrag(seed).url
+            if normalised in self._seen_urls:
+                continue
+            self._seen_urls.add(normalised)
+            frontier.append((normalised, 0))
 
         with httpx.Client(
             timeout=_REQUEST_TIMEOUT_SECONDS,
@@ -511,6 +532,7 @@ class Spider:
             self._event("error", "Could not parse HTML.", url)
             return None
 
+        self.stats.pages_ok += 1
         self._on_page(
             FetchedPage(
                 url=str(response.url),
@@ -542,7 +564,10 @@ class Spider:
             if not self._admissible(absolute):
                 continue
             self._seen_urls.add(absolute)
-            frontier.append((absolute, depth + 1))
+            if self._prioritise(absolute):
+                frontier.appendleft((absolute, depth + 1))
+            else:
+                frontier.append((absolute, depth + 1))
             added += 1
         self.stats.pages_queued = len(frontier)
         if added:

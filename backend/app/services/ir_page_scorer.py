@@ -33,15 +33,50 @@ from app.services.spider import FetchedPage
 
 _SNIPPET_CHARS = 1200
 
-# Path fragments, scored on the URL alone.
+# Path fragments, scored on the URL alone. Multilingual on purpose: an
+# EU-wide sweep meets German, French, Italian, Spanish, Dutch, Nordic,
+# Polish and Greek sites, and English-only signals would systematically
+# miss most of the continent.
 _PATH_SIGNALS: dict[str, tuple[str, float]] = {
-    "debt investors": (r"debt[-_/]?investor|investor[-_/]?debt", 0.34),
-    "fixed income": (r"fixed[-_/]?income", 0.32),
-    "funding & capital": (r"funding|capital[-_/]?instruments|capital[-_/]?securities", 0.24),
-    "bondholder / creditor": (r"bondholder|creditor|noteholder", 0.26),
-    "debt programme": (r"emtn|mtn[-_/]?programme|issuance[-_/]?programme", 0.30),
-    "investor relations": (r"investor[-_/]?relations|/investors?(/|$)", 0.14),
-    "prospectus path": (r"prospectus|prospectuses", 0.28),
+    "debt investors": (
+        r"debt[-_/]?investor|investor[-_/]?debt|glaeubiger|gl[aä]ubiger|"
+        r"investisseurs?[-_/]?dette|obbligazionisti|inversores[-_/]?deuda|"
+        r"obligatiehouders",
+        0.34,
+    ),
+    "fixed income": (
+        r"fixed[-_/]?income|renten|reddito[-_/]?fisso|renta[-_/]?fija|"
+        r"taux[-_/]?fixe",
+        0.32,
+    ),
+    "funding & capital": (
+        r"funding|refinanzierung|financement|finanziamento|financiacion|"
+        r"capital[-_/]?instruments|capital[-_/]?securities|kapitalmarkt|"
+        r"funding[-_/]?rating",
+        0.24,
+    ),
+    "bonds / notes": (
+        r"bondholder|creditor|noteholder|anleihen|schuldverschreibung|"
+        r"obligations?|obbligazioni|obligaciones|obligaties|obligationer|"
+        r"obligacje|bonds?|emissionen|emisiones|emissies",
+        0.26,
+    ),
+    "debt programme": (
+        r"emtn|mtn[-_/]?programme|issuance[-_/]?programme|"
+        r"emissionsprogramm|programme[-_/]?emission",
+        0.30,
+    ),
+    "investor relations": (
+        r"investor|investoren|investisseurs|"
+        r"investitori|inversores|beleggers|investorer|inwestorzy|"
+        r"relacje[-_/]?inwestorskie|aktionaere|accionistas",
+        0.14,
+    ),
+    "prospectus path": (
+        r"prospectus|prospectuses|basisprospekt|prospekt|prospetto|folleto|"
+        r"basisprospectus|prospeto",
+        0.28,
+    ),
 }
 
 # Vocabulary in the visible text.
@@ -60,11 +95,25 @@ _TEXT_SIGNALS: dict[str, tuple[str, float]] = {
 
 # Pages that look investor-ish but are not a document index.
 _NEGATIVE_SIGNALS: dict[str, tuple[str, float]] = {
-    "careers": (r"/careers?|/jobs?|vacanc", 0.40),
-    "press / news": (r"/news|/press|/media|press[- ]release", 0.26),
-    "legal / privacy": (r"/privacy|/cookie|/disclaimer|/terms", 0.36),
+    "careers": (
+        r"/careers?|/jobs?|vacanc|karriere|stellenangebote|carriere|"
+        r"empleo|werken-bij|kariera",
+        0.40,
+    ),
+    "press / news": (
+        r"/news|/press|/media|press[- ]release|presse|prensa|stampa|nieuws|"
+        r"aktuelles|comunicati",
+        0.26,
+    ),
+    "legal / privacy": (
+        r"/privacy|/cookie|/disclaimer|/terms|datenschutz|privacidad|"
+        r"privacy-?verklaring|mentions-legales|impressum|seguranca|seguran",
+        0.36,
+    ),
     "retail products": (
-        r"/mortgage|/savings|/current[- ]account|/loans?|/insurance|/pension",
+        r"/mortgage|/savings|/current[- ]account|/loans?|/insurance|/pension|"
+        r"hypothek|sparen|kredit|prestito|hipoteca|prestamo|particulares|"
+        r"particulieren|privatkunden|conta[s]?-?", 
         0.30,
     ),
     "equity only": (r"share[- ]price|annual general meeting|dividend policy", 0.14),

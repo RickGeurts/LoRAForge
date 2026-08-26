@@ -9,9 +9,12 @@ import re
 import threading
 import uuid
 from datetime import datetime, timezone
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
+from pydantic import Field as PydanticField
 from sqlmodel import Session, select
 
 from app.db import get_session
@@ -369,6 +372,165 @@ def _append_ir_feedback(session: Session, candidate: SourceCandidate) -> None:
     session.add(dataset_row)
 
 
+@router.post("/candidates/rescore")
+def rescore_source_candidates(
+    runId: str | None = None, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """Re-score undecided candidate pages against the current signals.
+
+    Rebuilt from what was stored at sweep time — URL, title, opening text
+    and the PDF-link count, which is all the scorer reads. Cheaper than
+    re-crawling every bank when the signal set changes, and it leaves
+    decided candidates alone: those are human verdicts.
+    """
+    from datetime import datetime as _dt
+
+    from app.services import ir_page_scorer
+    from app.services.spider import FetchedPage
+
+    adapter, task = _ir_adapter_for_rescore()
+
+    query = select(SourceCandidateTable).where(
+        SourceCandidateTable.status == "pending"
+    )
+    if runId:
+        query = query.where(SourceCandidateTable.discovery_run_id == runId)
+    rows = session.exec(query).all()
+
+    changed = 0
+    for row in rows:
+        page = FetchedPage(
+            url=row.url,
+            title=row.title or "",
+            text=row.text_snippet or "",
+            # Only the count is read, so synthetic entries are faithful.
+            links=[f"{row.url}/doc{i}.pdf" for i in range(row.pdf_link_count)],
+            http_status=200,
+            fetched_at=_dt.now(timezone.utc),
+        )
+        score = ir_page_scorer.score_page(page, adapter=adapter, task=task)
+        if abs(score.value - row.score) > 0.001:
+            changed += 1
+        row.score = score.value
+        row.reasoning = score.reasoning
+        row.scored_by = score.scored_by
+        row.signals = score.signals
+        session.add(row)
+
+    session.commit()
+    return {"rescored": len(rows), "changed": changed}
+
+
+def _ir_adapter_for_rescore():
+    from app.services.discovery_executor import _ir_adapter
+
+    return _ir_adapter()
+
+
+class BulkSourceDecision(BaseModel):
+    """Decide many candidate pages at once."""
+
+    candidate_ids: list[str] = PydanticField(alias="candidateIds")
+    decision: Literal["approved", "rejected"]
+    reviewer: str = "analyst"
+    note: str = ""
+    max_depth: int = PydanticField(default=2, alias="maxDepth")
+    max_pages: int = PydanticField(default=300, alias="maxPages")
+
+    model_config = {"populate_by_name": True}
+
+
+@router.post("/candidates/decide")
+def decide_source_candidates(
+    payload: BulkSourceDecision, session: Session = Depends(get_session)
+) -> dict[str, Any]:
+    """Apply one verdict to many candidate pages.
+
+    Sweeping the EU produces one queue with a hundred-plus entries, most
+    of which are near-misses for a bank whose real page is also in the
+    list. Deciding them one at a time is the bottleneck, not the judging.
+    """
+    if not payload.candidate_ids:
+        raise HTTPException(status_code=422, detail="No candidates supplied.")
+
+    reviewer = payload.reviewer.strip() or "analyst"
+    decided = 0
+    created_sources = 0
+    for candidate_id in payload.candidate_ids:
+        row = session.get(SourceCandidateTable, candidate_id)
+        if row is None:
+            continue
+        before = row.created_source_id
+        _apply_source_decision(
+            session,
+            row,
+            decision=payload.decision,
+            reviewer=reviewer,
+            note=payload.note.strip(),
+            max_depth=payload.max_depth,
+            max_pages=payload.max_pages,
+        )
+        decided += 1
+        if row.created_source_id and not before:
+            created_sources += 1
+
+    if decided == 0:
+        raise HTTPException(status_code=404, detail="None of those exist.")
+    session.commit()
+    return {
+        "decided": decided,
+        "decision": payload.decision,
+        "sourcesCreated": created_sources,
+    }
+
+
+def _apply_source_decision(
+    session: Session,
+    row: SourceCandidateTable,
+    *,
+    decision: str,
+    reviewer: str,
+    note: str,
+    max_depth: int,
+    max_pages: int,
+) -> None:
+    """Record one verdict, registering a CrawlSource on approval.
+
+    The allowlist is pinned to the page's own host: discovery finding a
+    page does not widen what the document crawler may reach.
+    """
+    row.status = decision
+    row.reviewer = reviewer
+    row.decision_note = note
+    row.decided_at = datetime.now(timezone.utc)
+
+    if decision == "approved" and not row.created_source_id:
+        host = normalise_domain(urlparse(row.url).netloc)
+        source = CrawlSource(
+            id=f"src_{uuid.uuid4().hex[:10]}",
+            name=row.institution_name,
+            rootUrl=row.url,
+            allowedDomains=[host],
+            maxDepth=max(0, min(6, max_depth)),
+            maxPages=max(1, min(2000, max_pages)),
+            delaySeconds=1.0,
+            relevanceFloor=0.25,
+            enabled=True,
+            notes=f"Discovered and approved by {reviewer}.",
+            createdAt=datetime.now(timezone.utc),
+        )
+        session.add(CrawlSourceTable.from_api(source))
+        row.created_source_id = source.id
+
+        institution = session.get(InstitutionTable, row.institution_id)
+        if institution is not None:
+            institution.source_id = source.id
+            session.add(institution)
+
+    session.add(row)
+    _append_ir_feedback(session, row.to_api())
+
+
 @router.post(
     "/candidates/{candidate_id}/decision",
     response_model=SourceCandidate,
@@ -389,36 +551,15 @@ def decide_source_candidate(
     if row is None:
         raise HTTPException(status_code=404, detail="Candidate not found")
 
-    row.status = payload.decision
-    row.reviewer = payload.reviewer.strip() or "analyst"
-    row.decision_note = payload.note.strip()
-    row.decided_at = datetime.now(timezone.utc)
-
-    if payload.decision == "approved" and not row.created_source_id:
-        host = normalise_domain(urlparse(row.url).netloc)
-        source = CrawlSource(
-            id=f"src_{uuid.uuid4().hex[:10]}",
-            name=row.institution_name,
-            rootUrl=row.url,
-            allowedDomains=[host],
-            maxDepth=max(0, min(6, payload.max_depth)),
-            maxPages=max(1, min(2000, payload.max_pages)),
-            delaySeconds=1.0,
-            relevanceFloor=0.25,
-            enabled=True,
-            notes=f"Discovered and approved by {row.reviewer}.",
-            createdAt=datetime.now(timezone.utc),
-        )
-        session.add(CrawlSourceTable.from_api(source))
-        row.created_source_id = source.id
-
-        institution = session.get(InstitutionTable, row.institution_id)
-        if institution is not None:
-            institution.source_id = source.id
-            session.add(institution)
-
-    session.add(row)
-    _append_ir_feedback(session, row.to_api())
+    _apply_source_decision(
+        session,
+        row,
+        decision=payload.decision,
+        reviewer=payload.reviewer.strip() or "analyst",
+        note=payload.note.strip(),
+        max_depth=payload.max_depth,
+        max_pages=payload.max_pages,
+    )
     session.commit()
     session.refresh(row)
     return row.to_api()

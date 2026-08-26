@@ -107,12 +107,55 @@ def _ir_adapter() -> tuple[Any | None, Any | None]:
         )
 
 
-def _start_url(institution: Any) -> str | None:
+# Paths banks commonly put investor relations behind. Tried when the
+# bare domain gives us nothing — many bank homepages answer 403/503 to a
+# crawler, or don't exist at the apex at all, and a single failed fetch
+# would otherwise write the whole institution off.
+# Substrings that make a link worth following before anything else.
+_PRIORITY_HINTS = (
+    "investor", "investisseur", "investitori", "inversor", "belegger",
+    "inwestor", "debt", "bond", "anleih", "obligat", "emission", "emisi",
+    "funding", "prospekt", "prospectus", "prospetto", "folleto",
+    "fixed-income", "schuldverschreib", "kapitalmarkt", "aktionaer",
+    "accionista", "creditor", "glaeubiger",
+)
+
+
+def _is_priority_link(url: str) -> bool:
+    lowered = url.lower()
+    return any(hint in lowered for hint in _PRIORITY_HINTS)
+
+
+_IR_PATH_GUESSES = (
+    "/investor-relations",
+    "/investors",
+    "/en/investor-relations",
+    "/en/investors",
+    "/about-us/investor-relations",
+)
+
+
+def _start_urls(institution: Any) -> list[str]:
+    """Ordered entry points to try for one institution.
+
+    An explicit seed wins outright. Otherwise try the apex, then the www
+    host, then the usual IR paths — stopping at the first that actually
+    returns pages.
+    """
     if institution.seed_url:
-        return institution.seed_url
-    if institution.domain:
-        return f"https://{institution.domain}/"
-    return None
+        return [institution.seed_url]
+    domain = institution.domain
+    if not domain:
+        return []
+
+    hosts = [domain]
+    if not domain.startswith("www."):
+        hosts.append(f"www.{domain}")
+
+    urls = [f"https://{h}/" for h in hosts]
+    for host in hosts:
+        urls.extend(f"https://{host}{path}" for path in _IR_PATH_GUESSES)
+    return urls
 
 
 def execute_discovery(
@@ -163,8 +206,8 @@ def execute_discovery(
                 _append_event(run_id, "stopped", "Stop requested — winding down.")
                 break
 
-            start = _start_url(institution)
-            if not start:
+            starts = _start_urls(institution)
+            if not starts:
                 done += 1
                 _append_event(
                     run_id,
@@ -174,7 +217,7 @@ def execute_discovery(
                 )
                 continue
 
-            host = normalise_domain(institution.domain or start)
+            host = normalise_domain(institution.domain or starts[0])
             best: list[tuple[float, FetchedPage, Any]] = []
 
             def _judge(page: FetchedPage) -> None:
@@ -184,8 +227,14 @@ def execute_discovery(
                 best.append((score.value, page, score))
 
             try:
+                # One crawl, seeded with the homepage *and* the likely IR
+                # paths. Breadth-first from the homepage alone routinely
+                # spends the whole page budget on navigation without ever
+                # reaching /investor-relations, and a homepage that answers
+                # 503 to crawlers would otherwise sink the whole bank.
                 spider = Spider(
-                    root_url=start,
+                    root_url=starts[0],
+                    extra_seeds=starts[1:],
                     limits=CrawlLimits(
                         allowed_domains=[host],
                         max_depth=max_depth,
@@ -194,17 +243,28 @@ def execute_discovery(
                     ),
                     on_event=lambda kind, message, url: (
                         _append_event(run_id, kind, message, url)
-                        if kind in ("error", "robots", "limit", "blocked")
+                        if kind in ("limit", "blocked")
                         else None
                     ),
                     on_page=_judge,
+                    prioritise=_is_priority_link,
                     should_stop=lambda: _stop_requested(run_id),
                 )
                 # The document generator is drained but ignored: this pass
-                # is judging pages, and PDFs are the document crawler's job.
+                # judges pages; PDFs are the document crawler's job.
                 for _ in spider.crawl():
                     pass
-                pages_total += spider.stats.pages_visited
+                visited = spider.stats.pages_visited
+                pages_total += visited
+                if spider.stats.pages_ok == 0:
+                    _append_event(
+                        run_id,
+                        "error",
+                        f"{institution.name}: no entry point returned readable "
+                        f"HTML ({len(starts)} tried, {visited} fetched). "
+                        "Site likely blocks crawlers.",
+                        starts[0],
+                    )
             except SpiderError as exc:
                 done += 1
                 _append_event(
@@ -272,8 +332,7 @@ def execute_discovery(
                     run_id,
                     "empty",
                     f"{institution.name}: nothing above the "
-                    f"{relevance_floor:.0%} floor in {spider.stats.pages_visited} "
-                    "page(s).",
+                    f"{relevance_floor:.0%} floor in {visited} page(s).",
                     counters={
                         "institutions_done": done,
                         "pages_visited": pages_total,

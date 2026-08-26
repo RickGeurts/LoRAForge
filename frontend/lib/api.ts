@@ -570,6 +570,14 @@ export const api = {
     const suffix = query.toString() ? `?${query}` : "";
     return request<SourceCandidate[]>(`/discovery/candidates${suffix}`);
   },
+  decideSourceCandidates: (
+    candidateIds: string[],
+    payload: SourceCandidateDecision,
+  ) =>
+    request<{ decided: number; decision: string; sourcesCreated: number }>(
+      "/discovery/candidates/decide",
+      json({ candidateIds, ...payload }),
+    ),
   decideSourceCandidate: (id: string, payload: SourceCandidateDecision) =>
     request<SourceCandidate>(
       `/discovery/candidates/${id}/decision`,

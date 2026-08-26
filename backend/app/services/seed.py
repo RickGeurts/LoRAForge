@@ -401,27 +401,33 @@ def _seed_workflows() -> list[Workflow]:
     return [wf]
 
 
-def _seed_runs(workflows: list[Workflow]) -> list[Run]:
+def _seed_runs(workflows: list[Workflow]) -> list[RunTable]:
     template = next((w for w in workflows if w.id == "wf_mrel_template"), None)
     if template is None:
         return []
     inputs = {"document": "sample_prospectus.pdf"}
-    final_status, output, trace, finished_at = execute_workflow(
+    # The MREL template carries a Human Review node, so this seeded run
+    # parks at `awaiting_review` — which is the point: a fresh install
+    # shows the reviewer queue with something actually in it.
+    result = execute_workflow(
         template, inputs, started_at=_SEED_TS, use_ollama=False
     )
-    return [
+    row = RunTable.from_api(
         Run(
             id="run_001",
             workflowId=template.id,
             workflowVersion=template.version,
-            status=final_status,  # type: ignore[arg-type]
+            status=result.status,  # type: ignore[arg-type]
             inputs=inputs,
-            output=output,
-            trace=trace,
+            output=result.output,
+            trace=result.trace,
             startedAt=_SEED_TS,
-            finishedAt=finished_at,
-        ),
-    ]
+            finishedAt=result.finished_at,
+        )
+    )
+    if result.pending is not None:
+        row.resume_state = result.pending.to_json()
+    return [row]
 
 
 def _reconcile_datasets(session: Session) -> None:
@@ -608,6 +614,6 @@ def seed_if_empty(session: Session) -> None:
     _migrate_legacy_workflow_nodes(session)
     if session.exec(select(RunTable)).first() is None:
         workflows = _seed_workflows()
-        for run in _seed_runs(workflows):
-            session.add(RunTable.from_api(run))
+        for run_row in _seed_runs(workflows):
+            session.add(run_row)
     session.commit()

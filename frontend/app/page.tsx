@@ -251,9 +251,9 @@ function StatusPill({ status }: { status: string }) {
   const tone =
     status === "completed"
       ? "bg-green-100 text-green-800 dark:bg-green-950/40 dark:text-green-300"
-      : status === "failed"
+      : status === "failed" || status === "rejected"
         ? "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300"
-        : status === "needs_review"
+        : status === "needs_review" || status === "awaiting_review"
           ? "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
           : "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300";
   return (

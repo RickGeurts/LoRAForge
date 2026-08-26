@@ -67,7 +67,28 @@ export type RunStatus =
   | "running"
   | "completed"
   | "failed"
-  | "needs_review";
+  | "needs_review"
+  // Parked at a Human Review node, waiting on a reviewer.
+  | "awaiting_review"
+  // Terminated by a reviewer; downstream nodes never executed.
+  | "rejected";
+
+export type ReviewDecisionValue = "approved" | "rejected";
+
+export type ReviewRecord = {
+  nodeId: string;
+  nodeLabel: string;
+  decision: ReviewDecisionValue;
+  reviewer: string;
+  note: string;
+  reviewedAt: string;
+};
+
+export type ReviewDecision = {
+  decision: ReviewDecisionValue;
+  reviewer?: string;
+  note?: string;
+};
 
 export type TraceStatus = "ok" | "warn" | "error";
 
@@ -117,6 +138,9 @@ export type Run = {
   trace: TraceEntry[];
   startedAt: string;
   finishedAt: string | null;
+  review: ReviewRecord | null;
+  // Only set while status is "awaiting_review".
+  awaitingNodeId: string | null;
 };
 
 export type RunCreate = {
@@ -318,6 +342,8 @@ export const api = {
 
   createRun: (payload: RunCreate) => request<Run>("/runs", json(payload)),
   deleteRun: (id: string) => requestVoid(`/runs/${id}`, { method: "DELETE" }),
+  reviewRun: (id: string, payload: ReviewDecision) =>
+    request<Run>(`/runs/${id}/review`, json(payload)),
   artifactUrl: (runId: string, nodeId: string) =>
     `${API_BASE_URL}/runs/${runId}/artifacts/${nodeId}`,
 

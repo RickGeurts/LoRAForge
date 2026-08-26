@@ -18,8 +18,11 @@ engine = create_engine(
 # existing table, so we ALTER manually. When churn slows down, replace this
 # with Alembic.
 _COLUMN_PATCHES: dict[str, dict[str, str]] = {
-    "run": {"trace": "JSON DEFAULT '[]'"},
-    "dataset": {"rows": "JSON DEFAULT '[]'"},
+    "run": {
+        "trace": "JSON DEFAULT '[]'",
+        "review": "JSON DEFAULT NULL",
+        "resume_state": "JSON DEFAULT NULL",
+    },
     "finetune_run": {
         "training_pairs": "JSON DEFAULT '[]'",
         "progress": "REAL DEFAULT 0.0",
@@ -33,7 +36,10 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "kind": "TEXT DEFAULT 'generator'",
         "labels": "JSON DEFAULT '[]'",
     },
+    # NB: one entry per table — a second "dataset" key would silently
+    # shadow this one and drop its patches.
     "dataset": {
+        "rows": "JSON DEFAULT '[]'",
         "label_column": "TEXT DEFAULT 'label'",
         "text_column": "TEXT DEFAULT 'excerpt'",
         "rationale_column": "TEXT DEFAULT 'rationale'",

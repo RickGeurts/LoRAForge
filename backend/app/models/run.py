@@ -6,8 +6,21 @@ from pydantic import Field as PydanticField
 from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
 
-RunStatus = Literal["queued", "running", "completed", "failed", "needs_review"]
+RunStatus = Literal[
+    "queued",
+    "running",
+    "completed",
+    "failed",
+    "needs_review",
+    # Parked at a Human Review node. The run holds its partial state until
+    # a reviewer approves (resume) or rejects (terminate) it.
+    "awaiting_review",
+    # A reviewer rejected the run at a Human Review node. Terminal: the
+    # nodes downstream of the review point never executed.
+    "rejected",
+]
 TraceStatus = Literal["ok", "warn", "error"]
+ReviewDecisionValue = Literal["approved", "rejected"]
 
 
 class TraceArtifact(BaseModel):
@@ -59,6 +72,35 @@ class TraceEntry(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class ReviewRecord(BaseModel):
+    """A human reviewer's sign-off on a run parked at a Human Review node.
+
+    Part of the audit trail: records who decided what, when, and why. A
+    run carries at most one record — the decision that unparked it.
+    """
+
+    node_id: str = PydanticField(alias="nodeId")
+    node_label: str = PydanticField(alias="nodeLabel")
+    decision: ReviewDecisionValue
+    reviewer: str
+    note: str = ""
+    reviewed_at: datetime = PydanticField(alias="reviewedAt")
+
+    model_config = {"populate_by_name": True}
+
+
+class ReviewDecision(BaseModel):
+    """Client payload for POST /runs/{id}/review."""
+
+    decision: ReviewDecisionValue
+    # No auth system (explicit non-goal), so the reviewer identifies
+    # themselves by name. Recorded verbatim in the audit trail.
+    reviewer: str = "analyst"
+    note: str = ""
+
+    model_config = {"populate_by_name": True}
+
+
 class RunOutput(BaseModel):
     decision: str
     confidence: float
@@ -81,6 +123,14 @@ class Run(BaseModel):
     trace: list[TraceEntry] = PydanticField(default_factory=list)
     started_at: datetime = PydanticField(alias="startedAt")
     finished_at: datetime | None = PydanticField(default=None, alias="finishedAt")
+    # Set once a reviewer has decided. Present on resumed (`completed`)
+    # and `rejected` runs alike; absent while `awaiting_review`.
+    review: ReviewRecord | None = None
+    # The Human Review node the run is parked at. Only set while
+    # `awaiting_review` — it tells the UI which node to prompt about.
+    awaiting_node_id: str | None = PydanticField(
+        default=None, alias="awaitingNodeId"
+    )
 
     model_config = {"populate_by_name": True}
 
@@ -106,10 +156,21 @@ class RunTable(SQLModel, table=True):
     trace: list = Field(default_factory=list, sa_column=Column(JSON))
     started_at: datetime
     finished_at: datetime | None = None
+    review: dict | None = Field(default=None, sa_column=Column(JSON))
+    # Everything needed to pick execution back up where it paused:
+    # the node id, the live state dict, the clock cursor, and the index
+    # into the topological order. Internal — never surfaced by the API.
+    resume_state: dict | None = Field(default=None, sa_column=Column(JSON))
 
     def to_api(self) -> Run:
         output = RunOutput(**self.output) if self.output is not None else None
         trace = [TraceEntry(**entry) for entry in (self.trace or [])]
+        review = ReviewRecord(**self.review) if self.review is not None else None
+        awaiting_node_id = (
+            (self.resume_state or {}).get("node_id")
+            if self.status == "awaiting_review"
+            else None
+        )
         return Run(
             id=self.id,
             workflowId=self.workflow_id,
@@ -120,6 +181,8 @@ class RunTable(SQLModel, table=True):
             trace=trace,
             startedAt=self.started_at,
             finishedAt=self.finished_at,
+            review=review,
+            awaitingNodeId=awaiting_node_id,
         )
 
     @classmethod
@@ -134,6 +197,11 @@ class RunTable(SQLModel, table=True):
         trace_list = [
             entry.model_dump(by_alias=False, mode="json") for entry in run.trace
         ]
+        review_dict = (
+            run.review.model_dump(by_alias=False, mode="json")
+            if run.review is not None
+            else None
+        )
         return cls(
             id=run.id,
             workflow_id=run.workflow_id,
@@ -144,4 +212,5 @@ class RunTable(SQLModel, table=True):
             trace=trace_list,
             started_at=run.started_at,
             finished_at=run.finished_at,
+            review=review_dict,
         )

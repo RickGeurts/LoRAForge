@@ -43,6 +43,19 @@ export default async function RunsPage() {
                       {r.id}
                     </span>
                     <span className="text-xs text-zinc-500">{r.status}</span>
+                    {r.status === "awaiting_review" ? (
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+                        needs your sign-off
+                      </span>
+                    ) : null}
+                    {r.review ? (
+                      <span className="text-xs text-zinc-500">
+                        {r.review.decision === "approved"
+                          ? "approved"
+                          : "rejected"}{" "}
+                        by {r.review.reviewer}
+                      </span>
+                    ) : null}
                   </div>
                   {r.output ? (
                     <>
@@ -59,6 +72,12 @@ export default async function RunsPage() {
                         {r.trace.length} step{r.trace.length === 1 ? "" : "s"} · Open run →
                       </p>
                     </>
+                  ) : r.status === "awaiting_review" ? (
+                    <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
+                      Parked at a Human Review node after {r.trace.length} step
+                      {r.trace.length === 1 ? "" : "s"} — open to approve or
+                      reject.
+                    </p>
                   ) : (
                     <p className="mt-2 text-sm text-zinc-500">No output yet.</p>
                   )}

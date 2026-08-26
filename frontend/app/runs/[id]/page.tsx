@@ -2,8 +2,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { PageHeader } from "@/components/page-header";
+import { ReviewPanel } from "@/components/review-panel";
 import {
   api,
+  type ReviewRecord,
   type TraceArtifact,
   type TraceEntry,
   type RunStatus,
@@ -55,10 +57,63 @@ const STATUS_TONE: Record<RunStatus, string> = {
   completed: "bg-green-100 text-green-800 dark:bg-green-950/40 dark:text-green-300",
   needs_review:
     "bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300",
+  awaiting_review:
+    "bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200",
+  rejected: "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300",
   failed: "bg-red-100 text-red-800 dark:bg-red-950/40 dark:text-red-300",
   running: "bg-sky-100 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300",
   queued: "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300",
 };
+
+function ReviewSummary({ review }: { review: ReviewRecord }) {
+  const approved = review.decision === "approved";
+  return (
+    <div
+      className={`rounded-lg border p-5 ${
+        approved
+          ? "border-emerald-300 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/20"
+          : "border-red-300 dark:border-red-900/60 bg-red-50 dark:bg-red-950/20"
+      }`}
+    >
+      <div className="flex items-baseline justify-between gap-3">
+        <h2
+          className={`font-medium ${
+            approved
+              ? "text-emerald-900 dark:text-emerald-200"
+              : "text-red-900 dark:text-red-200"
+          }`}
+        >
+          {approved ? "Approved by reviewer" : "Rejected by reviewer"}
+        </h2>
+        <span className="text-xs text-zinc-600 dark:text-zinc-400">
+          at {review.nodeLabel}
+        </span>
+      </div>
+      <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
+        <div>
+          <dt className="text-xs uppercase tracking-wide text-zinc-500">
+            Reviewer
+          </dt>
+          <dd className="text-zinc-900 dark:text-zinc-50">{review.reviewer}</dd>
+        </div>
+        <div>
+          <dt className="text-xs uppercase tracking-wide text-zinc-500">
+            Reviewed at
+          </dt>
+          <dd className="text-zinc-900 dark:text-zinc-50">
+            {formatDateTime(review.reviewedAt)}
+          </dd>
+        </div>
+        <div className="col-span-2">
+          <dt className="text-xs uppercase tracking-wide text-zinc-500">Note</dt>
+          <dd className="text-zinc-700 dark:text-zinc-300">
+            {review.note || "—"}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
 
 const TRACE_TONE = {
   ok: "text-zinc-700 dark:text-zinc-300",
@@ -103,6 +158,21 @@ export default async function RunDetailPage({
 
   const tone = STATUS_TONE[run.status] ?? STATUS_TONE.queued;
 
+  // Only used to tell the reviewer how much their approval unblocks. A
+  // deleted workflow shouldn't break the page, so fall back to zero.
+  let pendingNodeCount = 0;
+  if (run.status === "awaiting_review") {
+    try {
+      const workflow = await api.workflow(run.workflowId);
+      pendingNodeCount = Math.max(0, workflow.nodes.length - run.trace.length);
+    } catch {
+      pendingNodeCount = 0;
+    }
+  }
+  const awaitingLabel =
+    run.trace.find((e) => e.nodeId === run.awaitingNodeId)?.label ??
+    "Human Review";
+
   return (
     <div className="flex flex-col">
       <PageHeader
@@ -129,6 +199,15 @@ export default async function RunDetailPage({
         </div>
       </div>
       <section className="px-8 py-4 max-w-4xl space-y-5">
+        {run.status === "awaiting_review" ? (
+          <ReviewPanel
+            runId={run.id}
+            nodeLabel={awaitingLabel}
+            pendingNodeCount={pendingNodeCount}
+          />
+        ) : null}
+        {run.review ? <ReviewSummary review={run.review} /> : null}
+
         <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
           <h2 className="font-medium text-zinc-900 dark:text-zinc-50">Decision</h2>
           {run.output ? (
@@ -179,6 +258,11 @@ export default async function RunDetailPage({
                 </div>
               </dl>
             </>
+          ) : run.status === "awaiting_review" ? (
+            <p className="mt-2 text-sm text-zinc-500">
+              No decision yet — the run is parked at {awaitingLabel} and has not
+              produced an output. Approving it above resumes execution.
+            </p>
           ) : (
             <p className="mt-2 text-sm text-zinc-500">No output recorded.</p>
           )}

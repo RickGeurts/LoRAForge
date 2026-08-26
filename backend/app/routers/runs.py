@@ -6,10 +6,23 @@ from sqlmodel import Session, select
 
 from app.db import get_session
 from app.models.adapter import AdapterTable
-from app.models.run import Run, RunCreate, RunTable
+from app.models.run import (
+    ReviewDecision,
+    ReviewRecord,
+    Run,
+    RunCreate,
+    RunTable,
+    TraceEntry,
+)
 from app.models.task import TaskTable
 from app.models.workflow import WorkflowTable
-from app.services.executor import execute_workflow
+from app.services.executor import (
+    ExecutionResult,
+    PendingReview,
+    ResumeState,
+    execute_workflow,
+    finalize_rejection,
+)
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
@@ -55,7 +68,7 @@ def create_run(
     # Mint the id up front so Transformer artifacts can stamp the run id
     # into their filenames at execution time.
     run_id = f"run_{uuid.uuid4().hex[:12]}"
-    final_status, output, trace, finished_at = execute_workflow(
+    result = execute_workflow(
         workflow,
         payload.inputs,
         started_at=started_at,
@@ -68,14 +81,108 @@ def create_run(
         id=run_id,
         workflowId=payload.workflow_id,
         workflowVersion=workflow.version,
-        status=final_status,
+        status=result.status,  # type: ignore[arg-type]
         inputs=payload.inputs,
-        output=output,
-        trace=trace,
+        output=result.output,
+        trace=result.trace,
         startedAt=started_at,
-        finishedAt=finished_at,
+        # A parked run hasn't finished; leaving this null keeps "finished"
+        # meaning finished in the audit record.
+        finishedAt=None if result.pending else result.finished_at,
     )
     row = RunTable.from_api(run)
+    if result.pending is not None:
+        row.resume_state = result.pending.to_json()
+    session.add(row)
+    session.commit()
+    session.refresh(row)
+    return row.to_api()
+
+
+@router.post("/{run_id}/review", response_model=Run, response_model_by_alias=True)
+def review_run(
+    run_id: str,
+    payload: ReviewDecision,
+    session: Session = Depends(get_session),
+) -> Run:
+    """Record a reviewer's decision on a run parked at a Human Review node.
+
+    Approving resumes execution from the node after the review point,
+    reusing the state captured at the pause — upstream AI calls are never
+    re-run, so the resumed trace stays consistent with what was reviewed.
+    Rejecting terminates the run; downstream nodes never execute.
+    """
+    row = session.get(RunTable, run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    if row.status != "awaiting_review" or not row.resume_state:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Run {run_id} is {row.status!r}, not awaiting review. "
+                "Only a run parked at a Human Review node can be reviewed."
+            ),
+        )
+
+    reviewer = payload.reviewer.strip() or "analyst"
+    pending = PendingReview.from_json(row.resume_state)
+    review = ReviewRecord(
+        nodeId=pending.node_id,
+        nodeLabel=pending.node_label,
+        decision=payload.decision,
+        reviewer=reviewer,
+        note=payload.note.strip(),
+        reviewedAt=datetime.now(timezone.utc),
+    )
+    resume = ResumeState(
+        pending=pending,
+        trace=[TraceEntry(**entry) for entry in (row.trace or [])],
+        review=review,
+    )
+
+    workflow_row = session.get(WorkflowTable, row.workflow_id)
+    if workflow_row is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Workflow {row.workflow_id} no longer exists, so this run "
+                "cannot be resumed."
+            ),
+        )
+    workflow = workflow_row.to_api()
+
+    result: ExecutionResult
+    if payload.decision == "rejected":
+        result = finalize_rejection(workflow, resume=resume)
+    else:
+        adapters = {
+            r.id: r.to_api() for r in session.exec(select(AdapterTable)).all()
+        }
+        tasks = {r.id: r.to_api() for r in session.exec(select(TaskTable)).all()}
+        result = execute_workflow(
+            workflow,
+            row.inputs or {},
+            started_at=row.started_at,
+            adapters=adapters,
+            tasks=tasks,
+            run_id=run_id,
+            resume=resume,
+        )
+
+    row.status = result.status
+    row.trace = [e.model_dump(by_alias=False, mode="json") for e in result.trace]
+    row.output = (
+        result.output.model_dump(by_alias=False, mode="json")
+        if result.output is not None
+        else None
+    )
+    row.review = review.model_dump(by_alias=False, mode="json")
+    # A workflow can hold more than one Human Review node; keep the new
+    # pause point if the resumed walk parked again, otherwise clear it.
+    row.resume_state = (
+        result.pending.to_json() if result.pending is not None else None
+    )
+    row.finished_at = None if result.pending else result.finished_at
     session.add(row)
     session.commit()
     session.refresh(row)

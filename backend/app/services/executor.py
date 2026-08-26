@@ -13,13 +13,20 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict, deque
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from pathlib import Path
 
 from app.models.adapter import Adapter
-from app.models.run import RunOutput, TraceArtifact, TraceEntry, TraceStatus
+from app.models.run import (
+    ReviewRecord,
+    RunOutput,
+    TraceArtifact,
+    TraceEntry,
+    TraceStatus,
+)
 from app.models.task import Task
 from app.models.workflow import Workflow, WorkflowNode
 from app.services import (
@@ -32,6 +39,67 @@ from app.services import (
 
 _NODE_STEP_MS = 30
 _FALLBACK_ADAPTER_VERSION = "0.1.0"
+
+
+@dataclass
+class PendingReview:
+    """Everything needed to resume a run parked at a Human Review node.
+
+    `state` is the live run state at the moment of the pause — it has to
+    persist, because re-deriving it would mean re-running every upstream
+    AI call, which is both expensive and non-reproducible (and so worse
+    than useless for an audit trail).
+    """
+
+    node_id: str
+    node_label: str
+    state: dict[str, Any]
+    cursor: datetime
+    next_index: int
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "node_label": self.node_label,
+            "state": self.state,
+            "cursor": self.cursor.isoformat(),
+            "next_index": self.next_index,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> "PendingReview":
+        return cls(
+            node_id=data["node_id"],
+            node_label=data["node_label"],
+            state=dict(data.get("state") or {}),
+            cursor=datetime.fromisoformat(data["cursor"]),
+            next_index=int(data["next_index"]),
+        )
+
+
+@dataclass
+class ResumeState:
+    """A paused run plus the decision that unparks it."""
+
+    pending: PendingReview
+    trace: list[TraceEntry]
+    review: ReviewRecord
+
+
+@dataclass
+class ExecutionResult:
+    """Outcome of one execution attempt (initial or resumed).
+
+    `output` is None while `status == "awaiting_review"` — a parked run
+    has no decision yet, and inventing one would put an unreviewed
+    verdict into the audit record.
+    """
+
+    status: str
+    output: RunOutput | None
+    trace: list[TraceEntry]
+    finished_at: datetime
+    pending: PendingReview | None = field(default=None)
 _AI_SYSTEM_PROMPT = (
     "You are a regulatory analysis assistant for bank resolution workflows. "
     "Be concise and factual. Reply in 1-2 short sentences. Do not speculate."
@@ -190,7 +258,8 @@ def _mock_summary(node: WorkflowNode, inputs: dict[str, Any]) -> tuple[TraceStat
         "rules_threshold": ("ok", "Validation 0.87 ≥ threshold 0.80 → passed."),
         "ai_confidence_filter": ("ok", "AI probe unavailable (mock)."),
         "router": ("ok", "Routed to standard review branch."),
-        "human_review": ("warn", "Flagged for human review (mock: auto-approved)."),
+        # human_review never reaches here — the executor parks the run at
+        # that node and returns before the mock fallback.
         "decision_output": ("ok", "Emitted decision payload."),
         "report_generator": ("ok", "Generated 1-page summary report."),
     }
@@ -506,7 +575,8 @@ def execute_workflow(
     adapters: dict[str, Adapter] | None = None,
     tasks: dict[str, Task] | None = None,
     run_id: str | None = None,
-) -> tuple[str, RunOutput, list[TraceEntry], datetime]:
+    resume: "ResumeState | None" = None,
+) -> ExecutionResult:
     """Run a workflow against inputs.
 
     `use_ollama` defaults to whether the local runtime is reachable. Pass
@@ -526,7 +596,14 @@ def execute_workflow(
     misconfigured the run still finishes — the node trace records the
     error and downstream extraction sees empty text.
 
-    Returns (status, output, trace, finished_at).
+    `resume` restarts a run that parked at a Human Review node: execution
+    picks up at the node after the review point with the saved state, and
+    the review node's trace entry is rewritten to carry the reviewer's
+    decision. Passing it for an approved review continues the run; a
+    rejected review is terminated by `finalize_rejection` instead.
+
+    Returns an ExecutionResult; `status == "awaiting_review"` means the
+    walk stopped at a Human Review node and `pending` says where.
     """
     started = started_at or datetime.now(timezone.utc)
     adapters = adapters or {}
@@ -559,7 +636,64 @@ def execute_workflow(
 
     trace: list[TraceEntry] = []
     cursor = started
-    for node in _topological_order(workflow):
+    start_index = 0
+    if resume is not None:
+        # Restore the paused run verbatim: same state, same clock, same
+        # trace — then stamp the reviewer's decision onto the review
+        # node's entry and continue past it.
+        state = dict(resume.pending.state)
+        # Nodes after the review point really do execute after the review,
+        # so the clock restarts at the decision rather than at the stale
+        # pause cursor — otherwise the run's finishedAt would predate its
+        # own reviewedAt in the audit record.
+        cursor = max(resume.pending.cursor, resume.review.reviewed_at)
+        start_index = resume.pending.next_index
+        trace = _record_review_decision(resume.trace, resume.review)
+    # Warnings raised before this point were visible to the reviewer when
+    # they approved, so they don't re-flag the run. Anything after it is
+    # new information nobody has signed off on.
+    reviewed_upto = len(trace)
+
+    ordered = _topological_order(workflow)
+    for index, node in enumerate(ordered):
+        if index < start_index:
+            continue
+
+        # Human Review parks the run. Everything upstream is already in
+        # `state` and the trace; everything downstream waits for a person.
+        # On resume we never re-enter here — start_index is past this node.
+        if node.type == "human_review":
+            cursor = cursor + timedelta(milliseconds=_NODE_STEP_MS)
+            trace.append(
+                TraceEntry(
+                    nodeId=node.id,
+                    nodeType=node.type,
+                    label=node.label,
+                    group=node.group,
+                    status="warn",
+                    summary=(
+                        "Awaiting human review — run parked. "
+                        f"{len(ordered) - index - 1} downstream node(s) "
+                        "not yet executed."
+                    ),
+                    startedAt=cursor,
+                    finishedAt=cursor,
+                )
+            )
+            return ExecutionResult(
+                status="awaiting_review",
+                output=None,
+                trace=trace,
+                finished_at=cursor,
+                pending=PendingReview(
+                    node_id=node.id,
+                    node_label=node.label,
+                    state=state,
+                    cursor=cursor,
+                    next_index=index + 1,
+                ),
+            )
+
         node_started = cursor
         adapter = adapters.get(node.adapter_id) if node.adapter_id else None
         adapter_id = adapter.id if adapter else None
@@ -934,10 +1068,82 @@ def execute_workflow(
     output = _build_output(workflow, trace, cursor, state)
     final_status = (
         "needs_review"
-        if any(entry.status == "warn" for entry in trace)
+        if any(entry.status == "warn" for entry in trace[reviewed_upto:])
         else "completed"
     )
-    return final_status, output, trace, cursor
+    return ExecutionResult(
+        status=final_status,
+        output=output,
+        trace=trace,
+        finished_at=cursor,
+    )
+
+
+def _record_review_decision(
+    trace: list[TraceEntry], review: ReviewRecord
+) -> list[TraceEntry]:
+    """Rewrite the parked node's trace entry to carry the decision.
+
+    Returns a new list; the "awaiting" placeholder is replaced in place so
+    the audit trail reads as one entry per node execution rather than an
+    orphaned pending marker followed by a separate approval.
+    """
+    note = f" Note: {review.note}" if review.note.strip() else ""
+    updated: list[TraceEntry] = []
+    for entry in trace:
+        if entry.node_id != review.node_id:
+            updated.append(entry)
+            continue
+        approved = review.decision == "approved"
+        updated.append(
+            entry.model_copy(
+                update={
+                    "status": "ok" if approved else "error",
+                    "summary": (
+                        f"{'Approved' if approved else 'Rejected'} by "
+                        f"{review.reviewer} at "
+                        f"{review.reviewed_at.isoformat()}.{note}"
+                    ),
+                    "finished_at": review.reviewed_at,
+                }
+            )
+        )
+    return updated
+
+
+def finalize_rejection(
+    workflow: Workflow,
+    *,
+    resume: ResumeState,
+) -> ExecutionResult:
+    """Terminate a run whose reviewer rejected it at the review node.
+
+    Nodes downstream of the review point are deliberately left out of the
+    trace rather than recorded as skipped: the trace is a log of what
+    executed, and a rejected run's downstream nodes never did. The
+    resulting output carries the rejection as the decision so the run
+    still has a complete, citable audit record.
+    """
+    trace = _record_review_decision(resume.trace, resume.review)
+    finished_at = resume.review.reviewed_at
+    output = _build_output(workflow, trace, finished_at, resume.pending.state)
+    note = f" Note: {resume.review.note}" if resume.review.note.strip() else ""
+    output = output.model_copy(
+        update={
+            "decision": "rejected",
+            "confidence": 0.0,
+            "explanation": (
+                f"Rejected at human review ('{resume.pending.node_label}') by "
+                f"{resume.review.reviewer}.{note}"
+            ),
+        }
+    )
+    return ExecutionResult(
+        status="rejected",
+        output=output,
+        trace=trace,
+        finished_at=finished_at,
+    )
 
 
 def _resolve_task_for_node(

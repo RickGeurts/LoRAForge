@@ -21,7 +21,7 @@ import {
 } from "@/lib/api";
 
 const card =
-  "rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950";
+  "rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950";
 
 function Section({
   title,

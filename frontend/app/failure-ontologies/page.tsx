@@ -55,7 +55,7 @@ export default async function FailureOntologiesPage() {
                 <Link
                   key={o.id}
                   href={`/failure-ontologies/${o.id}`}
-                  className="block rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors p-5"
+                  className="block rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors p-5"
                 >
                   <div className="flex items-baseline gap-3">
                     <h2 className="font-medium text-zinc-900 dark:text-zinc-50">

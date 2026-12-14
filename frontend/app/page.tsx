@@ -109,7 +109,7 @@ export default async function DashboardPage() {
         </div>
 
         <div className="grid gap-4 lg:grid-cols-3">
-          <div className="lg:col-span-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
+          <div className="lg:col-span-2 rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950">
             <header className="flex items-baseline justify-between px-5 py-3 border-b border-zinc-200 dark:border-zinc-800">
               <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
                 Recent runs
@@ -155,7 +155,7 @@ export default async function DashboardPage() {
             )}
           </div>
 
-          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
+          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950">
             <header className="px-5 py-3 border-b border-zinc-200 dark:border-zinc-800">
               <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
                 Workflows
@@ -202,7 +202,7 @@ function StatTile({
   return (
     <Link
       href={href}
-      className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
+      className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm p-5 bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
     >
       <div className="flex items-center gap-2 text-zinc-500">
         {icon}
@@ -232,7 +232,7 @@ function OllamaTile({ ollama }: { ollama: OllamaStatus | null }) {
   return (
     <Link
       href="/settings"
-      className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
+      className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm p-5 bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
     >
       <div className="flex items-center gap-2 text-zinc-500">
         <Server size={16} />

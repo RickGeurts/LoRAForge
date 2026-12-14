@@ -256,14 +256,14 @@ export function GateBuilder({
             v{form.version} · {allBlocks(form).length} blocks · {form.layout === "document" ? "form + document" : "form only"}
           </p>
         </div>
-        <div className="ml-4 inline-flex rounded-lg border border-zinc-200 dark:border-zinc-800 p-0.5 text-sm">
+        <div className="ml-4 inline-flex rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm p-0.5 text-sm">
           {(["design", "try"] as const).map((m) => (
             <button
               key={m}
               type="button"
               onClick={() => setMode(m)}
               aria-pressed={mode === m}
-              className={`px-3 py-1 rounded-md ${mode === m ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900" : "text-zinc-600 dark:text-zinc-400"}`}
+              className={`px-3 py-1 rounded-md ${mode === m ? "bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950" : "text-zinc-600 dark:text-zinc-400"}`}
             >
               {m === "design" ? "Design" : "Try it"}
             </button>
@@ -301,7 +301,7 @@ export function GateBuilder({
           <button
             type="button"
             onClick={save}
-            className="text-sm px-3.5 py-1.5 rounded-md bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+            className="text-sm px-3.5 py-1.5 rounded-md bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950"
           >
             Use this gate
           </button>
@@ -331,7 +331,7 @@ export function GateBuilder({
               }
               visible={preview.visible}
             />
-            <div className="mt-6 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-3">
+            <div className="mt-6 rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-3">
               <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Before Approve, the reviewer still needs to</p>
               <ul className="mt-1.5 space-y-1 text-sm">
                 {preview.needs.length === 0 ? <li className="text-zinc-500">Nothing: Approve is open straight away.</li> : null}
@@ -434,7 +434,7 @@ export function GateBuilder({
                       onClick={() => setSel({ kind: "section", id: section.id })}
                       className="flex items-center gap-2 text-left"
                     >
-                      <span className="h-5 w-5 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 grid place-items-center text-[10px]">
+                      <span className="h-5 w-5 rounded-full bg-brand-600 dark:bg-brand-300 text-white dark:text-zinc-950 grid place-items-center text-[10px]">
                         {si + 1}
                       </span>
                       <span className="text-xs font-semibold uppercase tracking-wide text-zinc-600 dark:text-zinc-400">{section.title || "Untitled section"}</span>

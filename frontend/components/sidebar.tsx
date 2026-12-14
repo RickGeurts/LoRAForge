@@ -43,9 +43,9 @@ export function Sidebar({
   const pathname = usePathname();
 
   return (
-    <aside className="w-60 shrink-0 border-r border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 flex flex-col">
+    <aside className="w-60 shrink-0 border-r border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 flex flex-col">
       <div className="px-5 py-5 border-b border-zinc-200 dark:border-zinc-800">
-        <div className="font-semibold text-zinc-900 dark:text-zinc-50">
+        <div className="font-display text-lg font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
           LoRA Forge
         </div>
         <div className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
@@ -62,9 +62,9 @@ export function Sidebar({
               key={href}
               href={href}
               className={[
-                "flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors",
+                "flex items-center gap-2.5 px-3 py-2 rounded-md text-sm font-medium transition-colors",
                 active
-                  ? "bg-zinc-200 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-50"
+                  ? "bg-brand-50 dark:bg-brand-950 text-brand-700 dark:text-brand-300"
                   : "text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-zinc-50",
               ].join(" ")}
             >

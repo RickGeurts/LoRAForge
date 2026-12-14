@@ -12,7 +12,7 @@ export function FineTunePipeline({
   highlightedStage?: string;
 }) {
   return (
-    <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-4">
+    <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-4">
       <p className="text-xs uppercase tracking-wide text-zinc-500 mb-3">
         Fine-tune pipeline
       </p>

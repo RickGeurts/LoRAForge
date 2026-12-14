@@ -47,7 +47,7 @@ export function ProjectForm({ project }: { project?: Project }) {
   return (
     <form
       onSubmit={submit}
-      className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5 space-y-3"
+      className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5 space-y-3"
     >
       {project ? null : (
         <h2 className="text-sm font-medium text-zinc-900 dark:text-zinc-50">New project</h2>
@@ -86,7 +86,7 @@ export function ProjectForm({ project }: { project?: Project }) {
         <button
           type="submit"
           disabled={busy || !name.trim()}
-          className="text-sm px-3 py-1.5 rounded-md bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
+          className="text-sm px-3 py-1.5 rounded-md bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950 hover:opacity-90 disabled:opacity-50"
         >
           {busy ? "Saving…" : project ? "Save" : "Create project →"}
         </button>

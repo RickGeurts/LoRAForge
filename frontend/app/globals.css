@@ -1,26 +1,130 @@
 @import "tailwindcss";
 
+/*
+ * Clearwater theme.
+ *
+ * Calm, cool surfaces for analysts: a soft blue-grey ground, white cards with
+ * a gentle shadow, rounded corners and one indigo accent ("brand") for the
+ * primary action. Amber stays reserved for the Human Review gate.
+ *
+ * The neutral scale is the Tailwind `zinc` name re-tuned to Clearwater's cool
+ * greys, so every existing `zinc-*` class picks up the theme. In dark mode the
+ * cards (`zinc-950`) sit one step above the page ground (`--background`).
+ */
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f3f5fa;
+  --foreground: #121a2b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0f1422;
+    --foreground: #e7ebf5;
+  }
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-manrope), var(--font-inter), ui-sans-serif,
+    system-ui, sans-serif;
+  --font-mono: var(--font-dm-mono), ui-monospace, SFMono-Regular, Menlo,
+    monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+@theme {
+  /* Clearwater neutrals (cool blue-grey), replacing Tailwind's zinc. */
+  --color-zinc-50: #f5f7fb;
+  --color-zinc-100: #edf0f7;
+  --color-zinc-200: #e1e6ef;
+  --color-zinc-300: #cad2e1;
+  --color-zinc-400: #97a2ba;
+  --color-zinc-500: #66718a;
+  --color-zinc-600: #556079;
+  --color-zinc-700: #3a4560;
+  --color-zinc-800: #26304a;
+  --color-zinc-900: #1d2539;
+  --color-zinc-950: #161d2e;
+
+  /* Indigo accent for primary actions, selection and focus. */
+  --color-brand-50: #eef1fe;
+  --color-brand-100: #e0e6fd;
+  --color-brand-200: #c3cefb;
+  --color-brand-300: #91a4ff;
+  --color-brand-400: #7389f2;
+  --color-brand-500: #4f6be8;
+  --color-brand-600: #3b5bdb;
+  --color-brand-700: #3049c0;
+  --color-brand-800: #263a99;
+  --color-brand-900: #1e2a6b;
+  --color-brand-950: #161e45;
+
+  /* Softer, rounder surfaces. */
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+  --radius-xl: 1.125rem;
+  --shadow-sm: 0 1px 2px rgb(18 26 43 / 0.05), 0 6px 20px rgb(18 26 43 / 0.05);
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
+}
+
+@layer base {
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.01em;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 2px;
+  }
+
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline-offset: 0;
+    border-color: var(--color-brand-500);
+  }
+
+  ::selection {
+    background: var(--color-brand-200);
+    color: var(--color-zinc-950);
+  }
+}
+
+/*
+ * React Flow canvas: Clearwater dots, controls and minimap, following the
+ * system colour scheme like the rest of the app. The doubled class outranks
+ * React Flow's own stylesheet, which loads after this one.
+ */
+html .react-flow.react-flow {
+  --xy-background-color-default: transparent;
+  --xy-background-pattern-dots-color-default: var(--color-zinc-300);
+  --xy-controls-button-background-color-default: #ffffff;
+  --xy-controls-button-background-color-hover-default: var(--color-zinc-100);
+  --xy-controls-button-border-color-default: var(--color-zinc-200);
+  --xy-minimap-background-color-default: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  html .react-flow.react-flow {
+    --xy-background-pattern-dots-color-default: var(--color-zinc-700);
+    --xy-controls-button-background-color-default: var(--color-zinc-950);
+    --xy-controls-button-background-color-hover-default: var(--color-zinc-900);
+    --xy-controls-button-color-default: var(--color-zinc-100);
+    --xy-controls-button-color-hover-default: #ffffff;
+    --xy-controls-button-border-color-default: var(--color-zinc-800);
+    --xy-minimap-background-color-default: var(--color-zinc-950);
+    --xy-minimap-mask-background-color-default: rgb(15 20 34 / 0.6);
+    --xy-minimap-node-background-color-default: var(--color-zinc-700);
+    --xy-edge-stroke-default: var(--color-zinc-600);
+  }
 }

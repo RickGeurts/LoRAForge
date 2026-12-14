@@ -6,8 +6,8 @@ export function PageHeader({
   description?: string;
 }) {
   return (
-    <header className="px-8 py-6 border-b border-zinc-200 dark:border-zinc-800">
-      <h1 className="text-2xl font-semibold text-zinc-900 dark:text-zinc-50">
+    <header className="px-8 py-7 border-b border-zinc-200 dark:border-zinc-800 bg-white/60 dark:bg-zinc-950/40">
+      <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50">
         {title}
       </h1>
       {description ? (

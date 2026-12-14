@@ -37,7 +37,7 @@ export function GateForm({
         return (
           <section key={section.id}>
             <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">
-              <span className="h-5 w-5 rounded-full bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 grid place-items-center text-[10px]">
+              <span className="h-5 w-5 rounded-full bg-brand-600 dark:bg-brand-300 text-white dark:text-zinc-950 grid place-items-center text-[10px]">
                 {si + 1}
               </span>
               {section.title}
@@ -286,7 +286,7 @@ export function ReviewScreen({
 
       <footer className="relative border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-6 py-3">
         {showNeeds && left.length ? (
-          <div className="absolute bottom-full left-6 mb-2 w-[26rem] max-w-[calc(100vw-3rem)] rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-lg p-3">
+          <div className="absolute bottom-full left-6 mb-2 w-[26rem] max-w-[calc(100vw-3rem)] rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 shadow-lg p-3">
             <p className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Still needed before Approve</p>
             <ul className="mt-1.5 space-y-1">
               {needs.map((n, i) => (
@@ -383,7 +383,7 @@ export function ReviewScreen({
             disabled={busy !== null || left.length > 0 || context.formProblems.length > 0}
             onClick={() => submit("approved")}
             title={left.length ? "Answer everything that is still needed first" : undefined}
-            className="text-sm px-4 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white disabled:bg-zinc-300 dark:disabled:bg-zinc-800 disabled:text-zinc-500 transition-colors"
+            className="text-sm px-4 py-1.5 rounded-md bg-brand-600 hover:bg-brand-700 text-white disabled:bg-zinc-300 dark:disabled:bg-zinc-800 disabled:text-zinc-500 transition-colors"
           >
             {busy === "approved" ? "Approving…" : "Approve & continue"}
           </button>

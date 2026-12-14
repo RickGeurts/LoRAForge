@@ -114,7 +114,7 @@ function ModeNode({ data, selected }: NodeProps<Node<ModeData, "mode">>) {
       </p>
       {data.count > 0 ? (
         <span
-          className="mt-1 inline-block text-[10px] px-1.5 rounded-full bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900"
+          className="mt-1 inline-block text-[10px] px-1.5 rounded-full bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950"
           title="Times reviewers tagged this mode"
         >
           {data.count}× tagged
@@ -556,7 +556,7 @@ function EditorInner({
             type="button"
             onClick={onSave}
             disabled={saving || !dirty}
-            className="text-sm px-3 py-1.5 rounded-md bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 hover:opacity-90 disabled:opacity-40"
+            className="text-sm px-3 py-1.5 rounded-md bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950 hover:opacity-90 disabled:opacity-40"
           >
             {saving ? "Saving…" : dirty ? "Save" : "Saved"}
           </button>

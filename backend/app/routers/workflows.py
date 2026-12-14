@@ -5,9 +5,45 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session, select
 
 from app.db import get_session
+from app.models.failure_ontology import FailureOntologyTable
 from app.models.workflow import Workflow, WorkflowTable
 
 router = APIRouter(prefix="/workflows", tags=["workflows"])
+
+
+def _check_failure_bindings(workflow: Workflow, session: Session) -> None:
+    """A node may only point at an ontology (and branches of it) that exist.
+
+    A dangling binding would surface at review time as a step the analyst
+    can't tag, which is the moment the vocabulary matters most.
+    """
+    for node in workflow.nodes:
+        if node.failure_ontology_id is None:
+            if node.failure_mode_scope:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Node {node.label!r} has a failure-mode scope but no failure ontology.",
+                )
+            continue
+        row = session.get(FailureOntologyTable, node.failure_ontology_id)
+        if row is None:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Node {node.label!r} is bound to failure ontology "
+                    f"{node.failure_ontology_id!r}, which does not exist."
+                ),
+            )
+        known = {m["id"] for m in row.modes or []}
+        missing = [m for m in node.failure_mode_scope if m not in known]
+        if missing:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Node {node.label!r} scopes failure modes {missing} that "
+                    f"are not in ontology {row.name!r}."
+                ),
+            )
 
 
 @router.get("", response_model=list[Workflow], response_model_by_alias=True)
@@ -67,6 +103,7 @@ def create_workflow(
         raise HTTPException(
             status_code=409, detail=f"Workflow {payload.id} already exists"
         )
+    _check_failure_bindings(payload, session)
     row = WorkflowTable.from_api(payload)
     session.add(row)
     session.commit()
@@ -89,6 +126,7 @@ def replace_workflow(
     existing = session.get(WorkflowTable, workflow_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    _check_failure_bindings(payload, session)
     payload.updated_at = datetime.now(timezone.utc)
     session.delete(existing)
     session.flush()

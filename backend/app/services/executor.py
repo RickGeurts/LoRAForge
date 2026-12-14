@@ -1540,6 +1540,16 @@ def _record_review_decision(
                         "decision": review.decision,
                         "reviewedAt": review.reviewed_at.isoformat(),
                         "note": review.note,
+                        **(
+                            {
+                                "failureTags": [
+                                    t.model_dump(by_alias=True, mode="json")
+                                    for t in review.failure_tags
+                                ]
+                            }
+                            if review.failure_tags
+                            else {}
+                        ),
                     },
                 }
             )

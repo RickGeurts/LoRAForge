@@ -2,10 +2,11 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { PageHeader } from "@/components/page-header";
-import { ReviewPanel } from "@/components/review-panel";
+import { ReviewPanel, type TaggableStep } from "@/components/review-panel";
 import {
   api,
   type AuditPackage,
+  type FailureOntology,
   type ReviewRecord,
   type TraceArtifact,
   type TraceEntry,
@@ -231,6 +232,24 @@ function ReviewSummary({ review }: { review: ReviewRecord }) {
             {review.note || "—"}
           </dd>
         </div>
+        {review.failureTags && review.failureTags.length > 0 ? (
+          <div className="col-span-2">
+            <dt className="text-xs uppercase tracking-wide text-zinc-500">
+              What went wrong
+            </dt>
+            <dd className="mt-1 flex flex-wrap gap-1.5">
+              {review.failureTags.map((t) => (
+                <span
+                  key={`${t.nodeId}/${t.modeId}`}
+                  className="text-xs px-2 py-0.5 rounded-full bg-white/70 dark:bg-zinc-900/70 border border-zinc-300 dark:border-zinc-700 text-zinc-800 dark:text-zinc-200"
+                  title={`Ontology ${t.ontologyId} v${t.ontologyVersion}`}
+                >
+                  {t.nodeLabel}: {t.modePath.join(" → ") || t.modeLabel}
+                </span>
+              ))}
+            </dd>
+          </div>
+        ) : null}
       </dl>
     </div>
   );
@@ -301,6 +320,42 @@ export default async function RunDetailPage({
       pendingNodeCount = 0;
     }
   }
+  // Steps the reviewer can tag: those that ran, bound to a failure
+  // ontology in the graph as it executed.
+  let taggableSteps: TaggableStep[] = [];
+  if (run.status === "awaiting_review") {
+    const graphNodes =
+      run.workflowSnapshot?.nodes ??
+      (await api.workflow(run.workflowId).then((w) => w.nodes).catch(() => []));
+    const executed = new Map(run.trace.map((e) => [e.nodeId, e]));
+    const bound = graphNodes.filter(
+      (n) => n.failureOntologyId && executed.has(n.id),
+    );
+    const ids = [...new Set(bound.map((n) => n.failureOntologyId as string))];
+    const ontologies = new Map<string, FailureOntology>();
+    await Promise.all(
+      ids.map((oid) =>
+        api
+          .failureOntology(oid)
+          .then((o) => ontologies.set(oid, o))
+          .catch(() => undefined),
+      ),
+    );
+    taggableSteps = bound.flatMap((n) => {
+      const ontology = ontologies.get(n.failureOntologyId as string);
+      const entry = executed.get(n.id);
+      if (!ontology || !entry) return [];
+      return [
+        {
+          nodeId: n.id,
+          label: entry.label,
+          status: entry.status,
+          ontology,
+          scope: n.failureModeScope ?? [],
+        },
+      ];
+    });
+  }
   const awaitingLabel =
     run.trace.find((e) => e.nodeId === run.awaitingNodeId)?.label ??
     "Human Review";
@@ -348,6 +403,7 @@ export default async function RunDetailPage({
             runId={run.id}
             nodeLabel={awaitingLabel}
             pendingNodeCount={pendingNodeCount}
+            taggableSteps={taggableSteps}
           />
         ) : null}
         {run.review ? <ReviewSummary review={run.review} /> : null}

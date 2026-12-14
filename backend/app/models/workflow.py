@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_serializer
 from pydantic import Field as PydanticField
 from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
@@ -25,8 +25,32 @@ class WorkflowNode(BaseModel):
     # nodes; other groups ignore it. Stored in the workflow JSON so the
     # binding survives saves and shows up in the audit trail.
     adapter_id: str | None = PydanticField(default=None, alias="adapterId")
+    # Which failure ontology a reviewer uses to say what went wrong at this
+    # step, and optionally which branches of it apply here (a clause
+    # extractor only fails in extraction ways). Empty scope = whole tree.
+    failure_ontology_id: str | None = PydanticField(
+        default=None, alias="failureOntologyId"
+    )
+    failure_mode_scope: list[str] = PydanticField(
+        default_factory=list, alias="failureModeScope"
+    )
 
     model_config = {"populate_by_name": True}
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_failure_binding(self, handler):  # type: ignore[no-untyped-def]
+        # Runs freeze their workflow snapshot and hash it. Snapshots taken
+        # before failure ontologies existed must dump exactly as they did,
+        # or every older record would fail integrity verification.
+        data = handler(self)
+        if isinstance(data, dict):
+            if self.failure_ontology_id is None:
+                data.pop("failureOntologyId", None)
+                data.pop("failure_ontology_id", None)
+            if not self.failure_mode_scope:
+                data.pop("failureModeScope", None)
+                data.pop("failure_mode_scope", None)
+        return data
 
 
 class WorkflowEdge(BaseModel):

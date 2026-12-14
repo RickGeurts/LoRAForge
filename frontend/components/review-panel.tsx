@@ -3,7 +3,46 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { api, type ReviewDecisionValue } from "@/lib/api";
+import {
+  api,
+  type FailureMode,
+  type FailureOntology,
+  type ReviewDecisionValue,
+  type TraceStatus,
+} from "@/lib/api";
+
+export type TaggableStep = {
+  nodeId: string;
+  label: string;
+  status: TraceStatus;
+  ontology: FailureOntology;
+  // Top-level branches this step can fail in; empty = whole tree.
+  scope: string[];
+};
+
+/** Modes offered for a step: its scoped branches, grouped by category. */
+function groupedModes(step: TaggableStep): { category: FailureMode; modes: FailureMode[] }[] {
+  const { modes } = step.ontology;
+  const byParent = new Map<string | null, FailureMode[]>();
+  for (const m of modes) {
+    const list = byParent.get(m.parentId) ?? [];
+    list.push(m);
+    byParent.set(m.parentId, list);
+  }
+  const roots = step.scope.length
+    ? modes.filter((m) => step.scope.includes(m.id))
+    : modes.filter((m) => m.parentId === null);
+  return roots.map((category) => {
+    const out: FailureMode[] = [];
+    const stack = [...(byParent.get(category.id) ?? [])].reverse();
+    while (stack.length) {
+      const m = stack.pop()!;
+      out.push(m);
+      stack.push(...[...(byParent.get(m.id) ?? [])].reverse());
+    }
+    return { category, modes: out };
+  });
+}
 
 /**
  * Sign-off control for a run parked at a Human Review node.
@@ -18,11 +57,22 @@ export function ReviewPanel({
   runId,
   nodeLabel,
   pendingNodeCount,
+  taggableSteps = [],
 }: {
   runId: string;
   nodeLabel: string;
   pendingNodeCount: number;
+  taggableSteps?: TaggableStep[];
 }) {
+  // "nodeId::modeId" keys of what the reviewer says went wrong.
+  const [tags, setTags] = useState<Set<string>>(new Set());
+  const toggleTag = (key: string) =>
+    setTags((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   const router = useRouter();
   const [reviewer, setReviewer] = useState("");
   const [note, setNote] = useState("");
@@ -47,7 +97,15 @@ export function ReviewPanel({
     setError(null);
     setSubmitting(decision);
     try {
-      await api.reviewRun(runId, { decision, reviewer: who, note: note.trim() });
+      await api.reviewRun(runId, {
+        decision,
+        reviewer: who,
+        note: note.trim(),
+        failureTags: [...tags].map((k) => {
+          const [nodeId, modeId] = k.split("::");
+          return { nodeId, modeId };
+        }),
+      });
       router.refresh();
     } catch (err) {
       setError(
@@ -105,6 +163,66 @@ export function ReviewPanel({
           />
         </label>
       </div>
+
+      {taggableSteps.length > 0 ? (
+        <div className="mt-4 space-y-2">
+          <p className="text-xs uppercase tracking-wide text-amber-900/80 dark:text-amber-300/80">
+            What went wrong? (optional, tag any step you disagree with)
+          </p>
+          {taggableSteps.map((step) => {
+            const picked = [...tags].filter((k) => k.startsWith(`${step.nodeId}::`)).length;
+            return (
+              <details
+                key={step.nodeId}
+                className="rounded-md border border-amber-200 dark:border-amber-900/50 bg-white/60 dark:bg-zinc-950/40"
+              >
+                <summary className="cursor-pointer px-3 py-2 text-sm text-zinc-900 dark:text-zinc-50 flex items-center gap-2">
+                  <span className="font-medium">{step.label}</span>
+                  {step.status !== "ok" ? (
+                    <span className="text-[10px] px-1.5 rounded bg-amber-200 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200">
+                      {step.status}
+                    </span>
+                  ) : null}
+                  {picked > 0 ? (
+                    <span className="text-[10px] px-1.5 rounded-full bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900">
+                      {picked} tagged
+                    </span>
+                  ) : null}
+                </summary>
+                <div className="px-3 pb-3 space-y-2">
+                  {groupedModes(step).map(({ category, modes }) => (
+                    <div key={category.id}>
+                      <p className="text-[11px] text-zinc-500 mb-1">{category.label}</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(modes.length ? modes : [category]).map((m) => {
+                          const key = `${step.nodeId}::${m.id}`;
+                          const on = tags.has(key);
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              disabled={busy}
+                              onClick={() => toggleTag(key)}
+                              title={m.description || undefined}
+                              className={`text-xs px-2 py-1 rounded-full border transition-colors disabled:opacity-50 ${
+                                on
+                                  ? "bg-amber-600 text-white border-amber-600"
+                                  : "border-amber-300 dark:border-amber-800/60 text-zinc-700 dark:text-zinc-300 hover:border-amber-500"
+                              }`}
+                            >
+                              {m.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            );
+          })}
+        </div>
+      ) : null}
 
       {error ? (
         <p className="mt-3 text-sm text-red-700 dark:text-red-300">{error}</p>

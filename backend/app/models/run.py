@@ -219,6 +219,10 @@ class Run(BaseModel):
     id: str
     workflow_id: str = PydanticField(alias="workflowId")
     workflow_version: str = PydanticField(alias="workflowVersion")
+    # The project the workflow belonged to when it ran, frozen here so a
+    # later move of the workflow doesn't rewrite which workstream this
+    # decision was taken in. None for runs recorded before projects.
+    project_id: str | None = PydanticField(default=None, alias="projectId")
     status: RunStatus
     inputs: dict[str, Any] = PydanticField(default_factory=dict)
     output: RunOutput | None = None
@@ -262,6 +266,7 @@ class RunTable(SQLModel, table=True):
     id: str = Field(primary_key=True)
     workflow_id: str = Field(foreign_key="workflow.id")
     workflow_version: str
+    project_id: str | None = Field(default=None, index=True)
     status: str
     inputs: dict = Field(default_factory=dict, sa_column=Column(JSON))
     output: dict | None = Field(default=None, sa_column=Column(JSON))
@@ -294,6 +299,7 @@ class RunTable(SQLModel, table=True):
             id=self.id,
             workflowId=self.workflow_id,
             workflowVersion=self.workflow_version,
+            projectId=self.project_id,
             status=self.status,  # type: ignore[arg-type]
             inputs=self.inputs,
             output=output,
@@ -332,6 +338,7 @@ class RunTable(SQLModel, table=True):
             id=run.id,
             workflow_id=run.workflow_id,
             workflow_version=run.workflow_version,
+            project_id=run.project_id,
             status=run.status,
             inputs=run.inputs,
             output=output_dict,

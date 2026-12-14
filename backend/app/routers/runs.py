@@ -20,6 +20,7 @@ from app.models.run import (
 )
 from app.models.task import TaskTable
 from app.models.workflow import WorkflowTable
+from app.routers.projects import run_in_project
 from app.services import audit
 from app.services.executor import (
     ExecutionResult,
@@ -106,8 +107,15 @@ def _resolve_failure_tags(
 
 
 @router.get("", response_model=list[Run], response_model_by_alias=True)
-def list_runs(session: Session = Depends(get_session)) -> list[Run]:
+def list_runs(
+    project: str | None = None, session: Session = Depends(get_session)
+) -> list[Run]:
     rows = session.exec(select(RunTable)).all()
+    if project is not None:
+        wf_projects = {
+            w.id: w.project_id for w in session.exec(select(WorkflowTable)).all()
+        }
+        rows = [r for r in rows if run_in_project(r, project, wf_projects)]
     return [row.to_api() for row in rows]
 
 
@@ -159,6 +167,8 @@ def create_run(
         id=run_id,
         workflowId=payload.workflow_id,
         workflowVersion=workflow.version,
+        # Frozen: a later move of the workflow doesn't move this decision.
+        projectId=workflow.project_id,
         status=result.status,  # type: ignore[arg-type]
         inputs=payload.inputs,
         output=result.output,

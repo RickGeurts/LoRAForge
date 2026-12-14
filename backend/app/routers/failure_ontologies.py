@@ -16,6 +16,7 @@ from app.models.failure_ontology import (
 )
 from app.models.run import RunTable
 from app.models.workflow import WorkflowTable
+from app.routers.projects import require_project
 
 router = APIRouter(prefix="/failure-ontologies", tags=["failure-ontologies"])
 
@@ -86,8 +87,20 @@ def _next_version(version: str) -> str:
 
 
 @router.get("", response_model=list[FailureOntology], response_model_by_alias=True)
-def list_ontologies(session: Session = Depends(get_session)) -> list[FailureOntology]:
+def list_ontologies(
+    project: str | None = None,
+    shared: bool = False,
+    session: Session = Depends(get_session),
+) -> list[FailureOntology]:
+    """`?project=X` lists X's ontologies; add `&shared=true` to include
+    the shared ones too (everything a workflow in X may bind)."""
     rows = session.exec(select(FailureOntologyTable)).all()
+    if project is not None:
+        rows = [
+            r
+            for r in rows
+            if r.project_id == project or (shared and r.project_id is None)
+        ]
     return sorted((r.to_api() for r in rows), key=lambda o: o.name.lower())
 
 
@@ -113,6 +126,7 @@ def create_ontology(
     payload: FailureOntologyWrite, session: Session = Depends(get_session)
 ) -> FailureOntology:
     _validate_tree(payload)
+    require_project(session, payload.project_id)
     ontology_id = (payload.id or _slugify(payload.name)).strip().lower()
     if not _ID_RE.match(ontology_id):
         raise HTTPException(
@@ -129,6 +143,7 @@ def create_ontology(
         name=payload.name.strip(),
         description=payload.description.strip(),
         version="1",
+        projectId=payload.project_id,
         modes=payload.modes,
         createdAt=now,
         updatedAt=now,
@@ -177,6 +192,8 @@ def replace_ontology(
         name=payload.name.strip(),
         description=payload.description.strip(),
         version=_next_version(current.version) if changed else current.version,
+        # Ownership is not vocabulary: moving goes through /projects/move.
+        projectId=current.project_id,
         modes=payload.modes,
         createdAt=current.created_at,
         updatedAt=datetime.now(timezone.utc),

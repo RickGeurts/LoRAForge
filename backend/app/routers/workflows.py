@@ -7,6 +7,7 @@ from sqlmodel import Session, select
 from app.db import get_session
 from app.models.failure_ontology import FailureOntologyTable
 from app.models.workflow import Workflow, WorkflowTable
+from app.routers.projects import require_project
 
 router = APIRouter(prefix="/workflows", tags=["workflows"])
 
@@ -34,6 +35,15 @@ def _check_failure_bindings(workflow: Workflow, session: Session) -> None:
                     f"{node.failure_ontology_id!r}, which does not exist."
                 ),
             )
+        if row.project_id is not None and row.project_id != workflow.project_id:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Node {node.label!r} is bound to failure ontology "
+                    f"{row.name!r}, which belongs to another project. Bind one "
+                    "from this workflow's project or a shared one."
+                ),
+            )
         known = {m["id"] for m in row.modes or []}
         missing = [m for m in node.failure_mode_scope if m not in known]
         if missing:
@@ -47,8 +57,13 @@ def _check_failure_bindings(workflow: Workflow, session: Session) -> None:
 
 
 @router.get("", response_model=list[Workflow], response_model_by_alias=True)
-def list_workflows(session: Session = Depends(get_session)) -> list[Workflow]:
-    rows = session.exec(select(WorkflowTable)).all()
+def list_workflows(
+    project: str | None = None, session: Session = Depends(get_session)
+) -> list[Workflow]:
+    query = select(WorkflowTable)
+    if project is not None:
+        query = query.where(WorkflowTable.project_id == project)
+    rows = session.exec(query).all()
     return [row.to_api() for row in rows]
 
 
@@ -70,14 +85,17 @@ def get_workflow(
 )
 def create_blank_workflow(
     name: str | None = None,
+    project: str | None = None,
     session: Session = Depends(get_session),
 ) -> Workflow:
+    require_project(session, project)
     now = datetime.now(timezone.utc)
     workflow = Workflow(
         id=f"wf_{uuid.uuid4().hex[:12]}",
         name=(name or "").strip() or "Untitled workflow",
         version="0.1.0",
         description=None,
+        projectId=project,
         nodes=[],
         edges=[],
         createdAt=now,
@@ -103,6 +121,7 @@ def create_workflow(
         raise HTTPException(
             status_code=409, detail=f"Workflow {payload.id} already exists"
         )
+    require_project(session, payload.project_id)
     _check_failure_bindings(payload, session)
     row = WorkflowTable.from_api(payload)
     session.add(row)
@@ -126,6 +145,10 @@ def replace_workflow(
     existing = session.get(WorkflowTable, workflow_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    # Saving the graph never moves the workflow: an editor that doesn't
+    # know about projects would otherwise drop it out of its project.
+    # Moves go through POST /projects/move, which checks the bindings.
+    payload.project_id = existing.project_id
     _check_failure_bindings(payload, session)
     payload.updated_at = datetime.now(timezone.utc)
     session.delete(existing)

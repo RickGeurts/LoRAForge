@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 from app.db import get_session
 from app.models.adapter import TaskType
 from app.models.dataset import Dataset, DatasetSource, DatasetTable
+from app.routers.projects import require_project
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
@@ -26,13 +27,19 @@ class DatasetCreate(BaseModel):
     rationale_column: str | None = PydanticField(
         default="rationale", alias="rationaleColumn"
     )
+    project_id: str | None = PydanticField(default=None, alias="projectId")
 
     model_config = {"populate_by_name": True}
 
 
 @router.get("", response_model=list[Dataset], response_model_by_alias=True)
-def list_datasets(session: Session = Depends(get_session)) -> list[Dataset]:
-    rows = session.exec(select(DatasetTable)).all()
+def list_datasets(
+    project: str | None = None, session: Session = Depends(get_session)
+) -> list[Dataset]:
+    query = select(DatasetTable)
+    if project is not None:
+        query = query.where(DatasetTable.project_id == project)
+    rows = session.exec(query).all()
     return [row.to_api() for row in rows]
 
 
@@ -55,6 +62,7 @@ def get_dataset(
 def create_dataset(
     payload: DatasetCreate, session: Session = Depends(get_session)
 ) -> Dataset:
+    require_project(session, payload.project_id)
     dataset = Dataset(
         id=f"ds_{uuid.uuid4().hex[:10]}",
         name=payload.name,
@@ -65,6 +73,7 @@ def create_dataset(
         labelColumn=payload.label_column,
         textColumn=payload.text_column,
         rationaleColumn=payload.rationale_column,
+        projectId=payload.project_id,
         createdAt=datetime.now(timezone.utc),
     )
     row = DatasetTable.from_api(dataset)

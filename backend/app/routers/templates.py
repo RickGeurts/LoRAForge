@@ -7,6 +7,7 @@ from sqlmodel import Session
 
 from app.db import get_session
 from app.models.workflow import Workflow, WorkflowTable
+from app.routers.projects import require_project
 from app.services.templates import TEMPLATES, get_template
 
 router = APIRouter(prefix="/templates", tags=["templates"])
@@ -48,14 +49,18 @@ def list_templates() -> list[TemplateMeta]:
     status_code=status.HTTP_201_CREATED,
 )
 def clone_template(
-    template_id: str, session: Session = Depends(get_session)
+    template_id: str,
+    project: str | None = None,
+    session: Session = Depends(get_session),
 ) -> Workflow:
+    require_project(session, project)
     template = get_template(template_id)
     if template is None:
         raise HTTPException(status_code=404, detail=f"Template {template_id} not found")
 
     workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
     workflow = template.factory(workflow_id, datetime.now(timezone.utc))
+    workflow.project_id = project
     row = WorkflowTable.from_api(workflow)
     session.add(row)
     session.commit()

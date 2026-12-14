@@ -1,6 +1,14 @@
 @import "tailwindcss";
 
 /*
+ * Dark mode follows a class on <html>, not the media query directly, so the
+ * theme switch can override the system setting. The inline script in
+ * app/layout.tsx sets the class before first paint: the saved choice if
+ * there is one, otherwise the system setting.
+ */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
  * Clearwater theme.
  *
  * Calm, cool surfaces for analysts: a soft blue-grey ground, white cards with
@@ -15,13 +23,13 @@
 :root {
   --background: #f3f5fa;
   --foreground: #121a2b;
+  color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0f1422;
-    --foreground: #e7ebf5;
-  }
+:root.dark {
+  --background: #0f1422;
+  --foreground: #e7ebf5;
+  color-scheme: dark;
 }
 
 @theme inline {
@@ -102,7 +110,7 @@ body {
 
 /*
  * React Flow canvas: Clearwater dots, controls and minimap, following the
- * system colour scheme like the rest of the app. The doubled class outranks
+ * light or dark class like the rest of the app. The doubled class outranks
  * React Flow's own stylesheet, which loads after this one.
  */
 html .react-flow.react-flow {
@@ -114,17 +122,15 @@ html .react-flow.react-flow {
   --xy-minimap-background-color-default: #ffffff;
 }
 
-@media (prefers-color-scheme: dark) {
-  html .react-flow.react-flow {
-    --xy-background-pattern-dots-color-default: var(--color-zinc-700);
-    --xy-controls-button-background-color-default: var(--color-zinc-950);
-    --xy-controls-button-background-color-hover-default: var(--color-zinc-900);
-    --xy-controls-button-color-default: var(--color-zinc-100);
-    --xy-controls-button-color-hover-default: #ffffff;
-    --xy-controls-button-border-color-default: var(--color-zinc-800);
-    --xy-minimap-background-color-default: var(--color-zinc-950);
-    --xy-minimap-mask-background-color-default: rgb(15 20 34 / 0.6);
-    --xy-minimap-node-background-color-default: var(--color-zinc-700);
-    --xy-edge-stroke-default: var(--color-zinc-600);
-  }
+html.dark .react-flow.react-flow {
+  --xy-background-pattern-dots-color-default: var(--color-zinc-700);
+  --xy-controls-button-background-color-default: var(--color-zinc-950);
+  --xy-controls-button-background-color-hover-default: var(--color-zinc-900);
+  --xy-controls-button-color-default: var(--color-zinc-100);
+  --xy-controls-button-color-hover-default: #ffffff;
+  --xy-controls-button-border-color-default: var(--color-zinc-800);
+  --xy-minimap-background-color-default: var(--color-zinc-950);
+  --xy-minimap-mask-background-color-default: rgb(15 20 34 / 0.6);
+  --xy-minimap-node-background-color-default: var(--color-zinc-700);
+  --xy-edge-stroke-default: var(--color-zinc-600);
 }

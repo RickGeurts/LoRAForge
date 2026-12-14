@@ -1,10 +1,11 @@
 import Link from "next/link";
 
-import { DeleteRowButton } from "@/components/delete-row-button";
+import { LedgerHeadPanel } from "@/components/ledger-head";
 import { PageHeader } from "@/components/page-header";
 import { ProjectScopeNote } from "@/components/project-scope-note";
+import { VoidRunButton } from "@/components/void-run-button";
 import { getProjectScope, projectName } from "@/lib/active-project";
-import { api } from "@/lib/api";
+import { api, type LedgerHead } from "@/lib/api";
 
 export default async function RunsPage() {
   let runs: Awaited<ReturnType<typeof api.runs>> = [];
@@ -15,15 +16,19 @@ export default async function RunsPage() {
   } catch (e) {
     error = e instanceof Error ? e.message : "Unknown error";
   }
+  const head: LedgerHead | null = error
+    ? null
+    : await api.ledgerHead().catch(() => null);
 
   return (
     <div className="flex flex-col">
       <PageHeader
         title="Runs"
-        description="Auditable execution history. Each run records workflow version, adapter version, decision, confidence, sources, and timestamp."
+        description="Auditable execution history. Each run records workflow version, adapter version, decision, confidence, sources, and timestamp. Runs are never deleted: a run that shouldn't count is voided and stays on record."
       />
       <section className="px-8 py-6 space-y-3 max-w-3xl">
         <ProjectScopeNote active={active} what="runs" />
+        {head ? <LedgerHeadPanel head={head} /> : null}
         {error ? (
           <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-900 p-4 text-sm text-amber-900 dark:text-amber-200">
             Backend unreachable — start the FastAPI server on :8001. ({error})
@@ -47,6 +52,16 @@ export default async function RunsPage() {
                       {r.id}
                     </span>
                     <span className="text-xs text-zinc-500">{r.status}</span>
+                    {r.purpose === "test" ? (
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-sky-100 text-sky-900 dark:bg-sky-950/50 dark:text-sky-200">
+                        test run
+                      </span>
+                    ) : null}
+                    {r.initiator ? (
+                      <span className="text-xs text-zinc-500">
+                        started by {r.initiator}
+                      </span>
+                    ) : null}
                     {active || !r.projectId ? null : (
                       <span className="text-xs text-zinc-500">
                         · {projectName(projects, r.projectId)}
@@ -94,7 +109,7 @@ export default async function RunsPage() {
                   )}
                 </Link>
                 <div className="absolute top-3 right-3">
-                  <DeleteRowButton kind="run" id={r.id} label={r.id} />
+                  <VoidRunButton id={r.id} />
                 </div>
               </div>
             ))

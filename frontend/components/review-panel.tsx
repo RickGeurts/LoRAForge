@@ -54,11 +54,14 @@ function groupedModes(step: TaggableStep): { category: FailureMode; modes: Failu
  * regulatory sign-off isn't worth recording.
  */
 export function ReviewPanel({
+  initiator = null,
   runId,
   nodeLabel,
   pendingNodeCount,
   taggableSteps = [],
 }: {
+  // Who started the run. They cannot sign it off themselves.
+  initiator?: string | null;
   runId: string;
   nodeLabel: string;
   pendingNodeCount: number;
@@ -83,6 +86,12 @@ export function ReviewPanel({
     const who = reviewer.trim();
     if (!who) {
       setError("Enter your name — the decision is recorded against it.");
+      return;
+    }
+    if (initiator && who.toLowerCase() === initiator.trim().toLowerCase()) {
+      setError(
+        `${initiator} started this run, so another person must review it.`,
+      );
       return;
     }
     if (
@@ -135,6 +144,9 @@ export function ReviewPanel({
               pendingNodeCount === 1 ? "" : "s"
             } will run only if you approve.`}{" "}
         Your decision is written into the audit trail below.
+        {initiator
+          ? ` ${initiator} started this run, so the reviewer must be someone else.`
+          : ""}
       </p>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,14rem)_1fr]">

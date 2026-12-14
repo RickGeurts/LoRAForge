@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { PageHeader } from "@/components/page-header";
 import { ReviewPanel, type TaggableStep } from "@/components/review-panel";
+import { VoidRunButton } from "@/components/void-run-button";
 import { getProjectScope, projectName } from "@/lib/active-project";
 import {
   api,
@@ -115,6 +116,38 @@ function IntegrityPanel({ audit }: { audit: AuditPackage }) {
       <p className="mt-3 text-sm text-zinc-600 dark:text-zinc-400">
         {workflow.drift.note}
       </p>
+      {reliability.fourEyes && reliability.fourEyes.shown !== null ? (
+        <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
+          Four eyes: {reliability.fourEyes.note}
+        </p>
+      ) : null}
+
+      {integrity.ledger ? (
+        <div className="mt-3 rounded-md border border-zinc-200 dark:border-zinc-800 bg-white/60 dark:bg-zinc-950/40 px-3 py-2">
+          <p
+            className={`text-sm ${
+              integrity.ledger.matchesLedger === false || !integrity.ledger.chain.verified
+                ? "font-medium text-red-800 dark:text-red-300"
+                : "text-zinc-700 dark:text-zinc-300"
+            }`}
+          >
+            Ledger: {integrity.ledger.note}
+            {integrity.ledger.chain.verified ? "" : ` ${integrity.ledger.chain.note}`}
+          </p>
+          <ul className="mt-1 text-[11px] font-mono text-zinc-500 space-y-0.5">
+            {integrity.ledger.entries.map((e) => (
+              <li key={e.seq}>
+                #{e.seq} {e.event} · {e.actor} · {e.subjectHash.slice(0, 12)}
+                {e.note ? ` · ${e.note}` : ""}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-[11px] text-zinc-500 break-all">
+            Chain head at load: #{integrity.ledger.head.seq}{" "}
+            <span className="font-mono">{integrity.ledger.head.entryHash}</span>
+          </p>
+        </div>
+      ) : null}
       <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-[11px] font-mono text-zinc-500">
         <div className="col-span-2 sm:col-span-1">
           <dt className="uppercase tracking-wide">Record hash</dt>
@@ -368,6 +401,8 @@ export default async function RunDetailPage({
         title={`Run ${run.id}`}
         description={`Workflow ${run.workflowId} · v${run.workflowVersion}${
           run.projectId ? ` · ${projectName(projects, run.projectId)}` : ""
+        }${run.initiator ? ` · started by ${run.initiator}` : ""}${
+          run.purpose === "test" ? " · test run, not a decision" : ""
         }`}
       />
       <div className="px-8 pt-3 pb-2 flex items-center justify-between">
@@ -399,11 +434,20 @@ export default async function RunDetailPage({
           >
             Open workflow →
           </Link>
+          {run.voidedAt ? null : <VoidRunButton id={run.id} />}
         </div>
       </div>
       <section className="px-8 py-4 max-w-4xl space-y-5">
-        {run.status === "awaiting_review" ? (
+        {run.voidedAt ? (
+          <div className="rounded-lg border border-red-300 dark:border-red-900/60 bg-red-50 dark:bg-red-950/20 p-4 text-sm text-red-900 dark:text-red-200">
+            <span className="font-medium">Voided</span> {formatDateTime(run.voidedAt)} by{" "}
+            {run.voidedBy}: {run.voidReason}. The run is kept on record and
+            in the ledger, but does not count.
+          </div>
+        ) : null}
+        {run.status === "awaiting_review" && !run.voidedAt ? (
           <ReviewPanel
+            initiator={run.initiator}
             runId={run.id}
             nodeLabel={awaitingLabel}
             pendingNodeCount={pendingNodeCount}

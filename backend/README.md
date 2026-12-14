@@ -35,11 +35,15 @@ If Ollama isn't reachable, calls return deterministic stub results so the app ke
 
 - `GET/POST/PUT/DELETE /projects`, `POST /projects/move` — Projects (one per workstream). A project owns workflows, failure ontologies and datasets; adapters and tasks are shared. List endpoints for those take `?project=<id>`. A workflow node may only bind a failure ontology from its own project or a shared one (no project). Runs freeze `projectId` into the record hash (omitted when unset, so older records verify unchanged). On first boot after upgrading, existing items move into "Default project"; existing runs are attributed through their workflow, not restamped.
 - `GET/POST/DELETE /tasks` — Task registry (prompts, expected fields, etc.)
-- `GET/POST/DELETE /adapters` — Adapter registry
+- `GET/POST/PUT/DELETE /adapters` — Adapter registry. New registrations start as `draft`; after draft only the name can change. `DELETE` only for draft/trained adapters no run cites.
+- `POST /adapters/{id}/status` (`{status, actor, note}`), `GET /adapters/{id}/history` — Governance status changes, forward only (draft/trained → validated → published → deprecated), each a ledger entry
 - `GET /datasets`, `GET /datasets/{id}` — Datasets + row inspection
 - `GET/POST /workflows` — Workflow definitions
 - `GET /templates` — Workflow templates
-- `GET/POST/DELETE /runs` — Workflow runs with full audit trail
+- `GET/POST /runs` — Workflow runs with full audit trail. `POST` needs `initiator`; `purpose` is `decision` (default) or `test`. `GET` hides voided runs unless `?include_voided=true`. There is no `DELETE`.
+- `POST /runs/{id}/review` — Sign off a parked run; `reviewer` is required and must differ from the initiator
+- `POST /runs/{id}/void` (`{actor, reason}`) — Withdraw a run; it stays stored, chained and exportable
+- `GET /ledger`, `GET /ledger/head`, `GET /ledger/verify` — The hash-chained integrity ledger and its chain head
 - `GET /runs/{id}/audit` — Self-contained audit record (`?format=json|md`, `?download=true`)
 - `POST /finetune`, `GET /finetune/{id}` — Real QLoRA fine-tune jobs with live progress and per-epoch accuracy/F1
 - `GET /ollama/status` — Ollama daemon reachability (real probe)
@@ -68,7 +72,37 @@ document (JSON, or Markdown for a case file).
 - **Per-step provenance.** Rule-by-rule validator outcomes, clause anchors,
   chunk coverage for map-reduced documents, probe probabilities, artifact
   digests — under `evidence` on each trace entry.
-- **The human sign-off.** Who decided what, when, and why.
+- **What answered.** For Ollama steps the model digest and Ollama version;
+  for adapter steps the sha256 of the adapter's weight files, the base-model
+  revision and the torch/transformers/peft versions. A tag can be re-pulled
+  with other weights; a digest can't.
+- **The human sign-off.** Who decided what, when, and why. The run also
+  records who started it, and the reviewer must be a different person.
+
+**Adapter bindings fail closed**
+
+A step bound to an adapter runs on that adapter's own weights or not at all.
+The run stops as `failed`, with the reason on the blocked step, when the
+adapter is gone, has no weights on disk, has weights that no longer match the
+hash pinned at training, has a status the run may not use, or its LoRA
+inference fails. It never falls back to another model. Decision runs use only
+`validated` or `published` adapters; a `test` run may try `draft` or `trained`
+ones and its record says it is not a decision. `deprecated` never runs.
+
+**The ledger**
+
+The record hash sits in the row it protects, so it only catches accidents:
+whoever can write the database can edit a run and recompute its hash. Every
+event that fixes or changes a record (run recorded, reviewed, voided; adapter
+status changed) is therefore also appended to `ledger_entry` with the
+subject's hash and the previous entry's hash. SQLite triggers refuse updates
+and deletes on that table. `GET /ledger/verify` walks the chain and names the
+first broken link; the audit export reports whether the run still matches its
+latest ledger entry. `GET /ledger/head`, and every audit export, carry the
+chain head: file it outside LoRA Forge, because a rebuilt chain will not
+reproduce a head someone already holds. Runs that existed before the ledger
+are entered at startup as `run.backfilled`, which says nothing about their
+history before that. This is tamper-evidence, not tamper-proofing.
 
 **Two separate verdicts**
 

@@ -56,7 +56,8 @@ App at http://localhost:3000. Pages hit the FastAPI backend at `http://127.0.0.1
 | --- | --- |
 | Backend boot, CORS, routers | ✅ real |
 | SQLModel persistence + lifespan seed | ✅ real |
-| `/adapters`, `/workflows`, `/runs`, `/templates` | ✅ real, persisted, delete supported |
+| `/adapters`, `/workflows`, `/runs`, `/templates` | ✅ real, persisted (runs are void-only, never deleted) |
+| Integrity ledger, model digests, adapter governance, maker-checker | ✅ real |
 | `/datasets` + dataset viewer (one seeded MREL dataset, 200 rows) | ✅ real |
 | `/tasks` registry + CRUD UI | ✅ real |
 | `/ollama/status`, `/ollama/models` | ✅ real httpx calls, stub fallback when Ollama is down |

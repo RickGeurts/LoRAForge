@@ -48,7 +48,19 @@ export type Adapter = {
   trainingDataSummary: string | null;
   evaluationMetrics: Record<string, unknown> | null;
   weightsPath: string | null;
+  // sha256 over the weights directory, pinned at training. A run refuses
+  // the adapter if the files on disk no longer match.
+  weightsSha256?: string | null;
   createdAt: string;
+};
+
+// Governance status. Moves forward only, through api.changeAdapterStatus.
+export const ADAPTER_TRANSITIONS: Record<string, string[]> = {
+  draft: ["validated", "deprecated"],
+  trained: ["validated", "deprecated"],
+  validated: ["published", "deprecated"],
+  published: ["deprecated"],
+  deprecated: [],
 };
 
 export type NodeGroup = "documents" | "ai" | "rules" | "logic" | "output";
@@ -119,7 +131,8 @@ export type ReviewRecord = {
 
 export type ReviewDecision = {
   decision: ReviewDecisionValue;
-  reviewer?: string;
+  // Required, and must differ from the run's initiator.
+  reviewer: string;
   note?: string;
   failureTags?: { nodeId: string; modeId: string }[];
 };
@@ -230,6 +243,10 @@ export type Run = {
   workflowVersion: string;
   // Frozen at run time. Null for runs recorded before projects existed.
   projectId: string | null;
+  // Who started the run. Null for runs recorded before this was captured.
+  initiator: string | null;
+  // "test" runs may use unvalidated adapters and are not decision records.
+  purpose: RunPurpose;
   status: RunStatus;
   inputs: Record<string, unknown>;
   output: {
@@ -254,6 +271,42 @@ export type Run = {
   workflowSnapshot: WorkflowSnapshot | null;
   // sha256 over the run's immutable content, written when it was stored.
   recordHash: string | null;
+  // Runs are never deleted. A withdrawn run is voided: still stored,
+  // chained in the ledger and exportable.
+  voidedAt: string | null;
+  voidedBy: string | null;
+  voidReason: string | null;
+};
+
+export type RunPurpose = "decision" | "test";
+
+export type LedgerEntry = {
+  seq: number;
+  scheme: string;
+  event: string;
+  subjectId: string;
+  subjectHash: string;
+  actor: string;
+  note: string;
+  at: string;
+  prevHash: string;
+  entryHash: string;
+};
+
+export type LedgerChainVerdict = {
+  verified: boolean;
+  entries: number;
+  firstBrokenSeq: number | null;
+  note: string;
+};
+
+export type LedgerHead = {
+  scheme: string;
+  seq: number;
+  entryHash: string;
+  at: string | null;
+  note: string;
+  chain: LedgerChainVerdict;
 };
 
 // ---------------------------------------------------------------------
@@ -268,6 +321,18 @@ export type AuditIntegrity = {
   // before hashing existed and so cannot be checked either way.
   verified: boolean | null;
   note: string;
+  // How the record stands against the hash-chained ledger. The record
+  // hash alone can be recomputed by whoever edits the row; the ledger
+  // entry was chained at the time.
+  ledger?: {
+    inLedger: boolean;
+    matchesLedger: boolean | null;
+    entries: LedgerEntry[];
+    voided: LedgerEntry | null;
+    note: string;
+    chain: LedgerChainVerdict;
+    head: Omit<LedgerHead, "chain">;
+  };
 };
 
 export type AuditReliability = {
@@ -278,6 +343,12 @@ export type AuditReliability = {
   // record cannot be relied on as a regulatory conclusion.
   assessmentGrade: boolean;
   caveats: string[];
+  fourEyes?: {
+    initiator: string | null;
+    reviewer: string | null;
+    shown: boolean | null;
+    note: string;
+  };
 };
 
 export type AuditDrift = {
@@ -298,6 +369,9 @@ export type AuditPackage = {
     finishedAt: string | null;
     inputs: Record<string, unknown>;
     projectId?: string | null;
+    initiator?: string | null;
+    purpose?: RunPurpose;
+    voided?: { at: string; by: string; reason: string } | null;
   };
   integrity: AuditIntegrity;
   reliability: AuditReliability;
@@ -325,6 +399,9 @@ export type AuditPackage = {
 export type RunCreate = {
   workflowId: string;
   inputs?: Record<string, unknown>;
+  // Who is starting the run. The reviewer must be someone else.
+  initiator: string;
+  purpose?: RunPurpose;
 };
 
 export type DocumentEntry = { name: string; size: number };
@@ -545,6 +622,14 @@ export const api = {
     request<Adapter>(`/adapters/${id}`, { ...json(payload), method: "PUT" }),
   deleteAdapter: (id: string) =>
     requestVoid(`/adapters/${id}`, { method: "DELETE" }),
+  changeAdapterStatus: (
+    id: string,
+    payload: { status: string; actor: string; note: string },
+  ) => request<Adapter>(`/adapters/${id}/status`, json(payload)),
+  adapterHistory: (id: string) =>
+    request<LedgerEntry[]>(`/adapters/${id}/history`),
+
+  ledgerHead: () => request<LedgerHead>("/ledger/head"),
 
   createWorkflow: (payload: Workflow) =>
     request<Workflow>("/workflows", json(payload)),
@@ -559,7 +644,9 @@ export const api = {
     requestVoid(`/workflows/${id}`, { method: "DELETE" }),
 
   createRun: (payload: RunCreate) => request<Run>("/runs", json(payload)),
-  deleteRun: (id: string) => requestVoid(`/runs/${id}`, { method: "DELETE" }),
+  // Runs can't be deleted; a run that shouldn't count is voided.
+  voidRun: (id: string, payload: { actor: string; reason: string }) =>
+    request<Run>(`/runs/${id}/void`, json(payload)),
   reviewRun: (id: string, payload: ReviewDecision) =>
     request<Run>(`/runs/${id}/review`, json(payload)),
   artifactUrl: (runId: string, nodeId: string) =>

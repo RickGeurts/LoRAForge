@@ -2,7 +2,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { FineTuneMetricsChart } from "@/components/finetune-metrics-chart";
-import { FineTunePipeline } from "@/components/finetune-pipeline";
 import { PageHeader } from "@/components/page-header";
 import { api, type FineTuneStatus } from "@/lib/api";
 
@@ -46,7 +45,6 @@ export default async function FineTuneRunPage({
   }
 
   const tone = STATUS_TONE[run.status] ?? STATUS_TONE.queued;
-  const lastStage = run.trace[run.trace.length - 1]?.nodeId;
 
   return (
     <div className="flex flex-col">
@@ -76,8 +74,6 @@ export default async function FineTuneRunPage({
         </div>
       </div>
       <section className="px-8 py-4 max-w-4xl space-y-5">
-        <FineTunePipeline highlightedStage={lastStage} />
-
         <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5">
           <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
             Configuration

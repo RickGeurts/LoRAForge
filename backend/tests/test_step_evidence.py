@@ -470,3 +470,26 @@ def test_a_long_template_with_no_large_input_is_not_chunked(
     )
     assert len(captured_prompts) == 1
     assert (result.trace[0].evidence or {}).get("inference") == "ollama"
+
+
+def test_a_broken_binding_is_reported_once(captured_prompts) -> None:
+    """One note per problem.
+
+    Both the model resolver and the executor's main loop used to prepend
+    "[binding broken: …]", so a real run's audit record carried the note
+    twice on the same step.
+    """
+    node = _ai_node()
+    node.adapter_id = "adp_deleted"
+    workflow = _workflow([node], [])
+    result = executor.execute_workflow(
+        workflow,
+        {},
+        started_at=NOW,
+        tasks={"t_demo": _task("Classify: {clauses}")},
+        adapters={},
+    )
+    entry = result.trace[0]
+    assert entry.summary.count("binding broken") == 1
+    assert entry.status == "warn"
+    assert entry.evidence["brokenAdapterBinding"] == "adp_deleted"

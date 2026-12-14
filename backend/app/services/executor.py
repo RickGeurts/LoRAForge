@@ -1728,14 +1728,11 @@ def _resolve_ai_model(
 
     Returns (model_name, forced_status_or_none, summary_prefix).
     """
-    # No binding — keep the previous behaviour.
+    # A binding that points at a deleted adapter is reported by the
+    # executor's main loop, which does it for every path (Ollama, local
+    # LoRA, placeholder, non-AI) and attaches the evidence. Flagging it
+    # here as well stamped the note onto the summary twice.
     if adapter is None:
-        if node.adapter_id:
-            return (
-                fallback_model,
-                "warn",
-                f"[binding broken: adapter {node.adapter_id!r} not in registry] ",
-            )
         return fallback_model, None, ""
 
     # Adapter exists. Prefer its baseModel, but only if Ollama actually has

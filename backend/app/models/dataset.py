@@ -7,6 +7,7 @@ from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
 
 from app.models.adapter import TaskType
+from app.models.dataset_version import DatasetVersionSummary
 
 DatasetSource = Literal["file", "text", "external", "mock"]
 
@@ -28,6 +29,9 @@ class Dataset(BaseModel):
     )
     project_id: str | None = PydanticField(default=None, alias="projectId")
     created_at: datetime = PydanticField(alias="createdAt")
+    # Filled by the routes, oldest first. `rows` and the column fields
+    # above mirror the latest frozen version.
+    versions: list[DatasetVersionSummary] = PydanticField(default_factory=list)
 
     model_config = {"populate_by_name": True}
 

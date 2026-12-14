@@ -24,6 +24,7 @@ from app.models.finetune import (
     FineTuneRunTable,
 )
 from app.models.task import TaskTable
+from app.services import dataset_versions as dv
 from app.services.finetune_executor import execute_finetune
 from app.services.real_finetune import (
     execute_real_finetune,
@@ -63,12 +64,29 @@ def create_finetune_run(
         raise HTTPException(
             status_code=404, detail=f"Dataset {payload.dataset_id} not found"
         )
+    # Resolve the version now, so the run names exactly what it trains on
+    # from the moment it is queued, and a bad version fails the request
+    # instead of the background thread.
+    try:
+        data = dv.resolve_training_data(
+            session, payload.dataset_id, payload.dataset_version_id
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except dv.VersionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if data.version_id and not payload.dataset_version_id:
+        payload = payload.model_copy(update={"dataset_version_id": data.version_id})
 
     run_id = f"ft_{uuid.uuid4().hex[:12]}"
     started = datetime.now(timezone.utc)
     placeholder = FineTuneRun(
         id=run_id,
         datasetId=payload.dataset_id,
+        datasetVersionId=data.version_id,
+        datasetVersion=data.version,
+        datasetHash=data.content_hash,
+        splitCounts=_split_counts(data.splits),
         baseModel=payload.base_model,
         adapterName=payload.adapter_name,
         taskType=dataset_row.task_type,
@@ -105,11 +123,29 @@ def delete_finetune_run(
     row = session.get(FineTuneRunTable, run_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Fine-tune run not found")
+    # The run is the link from an adapter to the data it learned from.
+    if row.produced_adapter_id and session.get(AdapterTable, row.produced_adapter_id):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Fine-tune run {run_id} produced adapter {row.produced_adapter_id}; "
+                "it stays as that adapter's training record."
+            ),
+        )
     session.delete(row)
     session.commit()
 
 
 # ---- background-thread plumbing -------------------------------------------
+
+
+def _split_counts(splits: dict[str, str] | None) -> dict[str, int] | None:
+    if splits is None:
+        return None
+    counts = {"train": 0, "validation": 0, "test": 0}
+    for part in splits.values():
+        counts[part] = counts.get(part, 0) + 1
+    return counts
 
 
 def _update_run(run_id: str, **fields: Any) -> None:
@@ -135,10 +171,10 @@ def _run_in_thread(run_id: str, payload: FineTuneRunCreate) -> None:
         _update_run(run_id, status="running")
 
         with Session(engine) as session:
-            dataset_row = session.get(DatasetTable, payload.dataset_id)
-            if dataset_row is None:
-                raise RuntimeError(f"Dataset {payload.dataset_id} disappeared")
-            dataset = dataset_row.to_api()
+            data = dv.resolve_training_data(
+                session, payload.dataset_id, payload.dataset_version_id
+            )
+            dataset = data.dataset
             task_row = session.get(TaskTable, dataset.task_type)
             task = task_row.to_api() if task_row is not None else None
 
@@ -152,6 +188,7 @@ def _run_in_thread(run_id: str, payload: FineTuneRunCreate) -> None:
                 hyperparams=payload.hyperparams,
                 task=task,
                 on_progress=on_progress,
+                splits=data.splits,
             )
         else:
             run, adapter = execute_finetune(
@@ -160,6 +197,7 @@ def _run_in_thread(run_id: str, payload: FineTuneRunCreate) -> None:
                 adapter_name=payload.adapter_name,
                 hyperparams=payload.hyperparams,
                 task=task,
+                splits=data.splits,
             )
 
         # Replace the placeholder row with the real one (preserving its id)
@@ -167,6 +205,10 @@ def _run_in_thread(run_id: str, payload: FineTuneRunCreate) -> None:
         # counters from the placeholder so completed runs still show
         # "step N/N — epoch K/K" instead of zeros.
         run.id = run_id
+        run.dataset_version_id = data.version_id
+        run.dataset_version = data.version
+        run.dataset_hash = data.content_hash
+        run.split_counts = _split_counts(data.splits)
         run.progress = 1.0
         run.status = "completed"
         with Session(engine) as session:

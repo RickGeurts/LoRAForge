@@ -664,7 +664,16 @@ def _reconcile_datasets(session: Session) -> None:
     # the upgrade from the original 10-row hand-crafted dataset to the
     # generated 200-row dataset takes effect on next boot. We don't
     # overwrite a larger user-edited dataset.
-    if existing.row_count < canonical.row_count:
+    # Once the dataset has versions its rows are frozen content: a newer
+    # seed never rewrites them (a new seed would be a new version).
+    from app.models.dataset_version import DatasetVersionTable
+
+    has_versions = session.exec(
+        select(DatasetVersionTable).where(
+            DatasetVersionTable.dataset_id == _MREL_CLAUSE_DATASET_ID
+        )
+    ).first()
+    if has_versions is None and existing.row_count < canonical.row_count:
         existing.row_count = canonical.row_count
         existing.rows = canonical.rows
         existing.summary = canonical.summary

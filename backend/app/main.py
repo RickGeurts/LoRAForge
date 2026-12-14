@@ -7,6 +7,7 @@ from sqlmodel import Session
 from app.db import engine, init_db
 from app.routers import (
     adapters,
+    dataset_versions,
     datasets,
     documents,
     failure_ontologies,
@@ -21,6 +22,7 @@ from app.routers import (
     templates,
     workflows,
 )
+from app.services.dataset_versions import backfill_datasets
 from app.services.ledger import backfill_runs
 from app.services.seed import seed_if_empty
 
@@ -33,6 +35,8 @@ async def lifespan(app: FastAPI):
         # Runs recorded before the ledger existed (and seeded runs) enter
         # the chain here, marked as backfilled.
         backfill_runs(session)
+        # Datasets from before versions: their rows become a frozen v1.
+        backfill_datasets(session)
     yield
 
 
@@ -54,6 +58,7 @@ app.add_middleware(
 app.include_router(tasks.router)
 app.include_router(adapters.router)
 app.include_router(datasets.router)
+app.include_router(dataset_versions.router)
 app.include_router(documents.router)
 app.include_router(workflows.router)
 app.include_router(templates.router)

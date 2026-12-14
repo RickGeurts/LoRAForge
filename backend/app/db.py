@@ -49,6 +49,10 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "total_steps": "INTEGER DEFAULT 0",
         "current_epoch": "INTEGER DEFAULT 0",
         "error": "TEXT DEFAULT NULL",
+        "dataset_version_id": "TEXT DEFAULT NULL",
+        "dataset_version": "INTEGER DEFAULT NULL",
+        "dataset_hash": "TEXT DEFAULT NULL",
+        "split_counts": "JSON DEFAULT NULL",
     },
     "adapter": {
         "weights_path": "TEXT DEFAULT NULL",
@@ -90,6 +94,7 @@ def init_db() -> None:
     # Import table models so SQLModel.metadata sees them before create_all.
     from app.models.adapter import AdapterTable  # noqa: F401
     from app.models.dataset import DatasetTable  # noqa: F401
+    from app.models.dataset_version import DatasetVersionTable  # noqa: F401
     from app.models.failure_ontology import (  # noqa: F401
         FailureOntologyTable,
         FailureOntologyVersionTable,

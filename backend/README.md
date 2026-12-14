@@ -38,7 +38,15 @@ If Ollama isn't reachable, calls return deterministic stub results so the app ke
 - `GET/POST/DELETE /tasks` — Task registry (prompts, expected fields, etc.)
 - `GET/POST/PUT/DELETE /adapters` — Adapter registry. New registrations start as `draft`; after draft only the name can change. `DELETE` only for draft/trained adapters no run cites.
 - `POST /adapters/{id}/status` (`{status, actor, note}`), `GET /adapters/{id}/history` — Governance status changes, forward only (draft/trained → validated → published → deprecated), each a ledger entry
-- `GET /datasets`, `GET /datasets/{id}` — Datasets + row inspection
+- `GET /datasets`, `GET /datasets/{id}` — Datasets + row inspection. `rows` and the column fields mirror the latest frozen version; `versions` lists every version. `DELETE` is refused once a fine-tune run trained on the dataset.
+- Dataset versions (see "Dataset versions" below):
+  - `POST /datasets/{id}/versions/upload` (multipart `file`, optional `sheet`, `headerRow`, `actor`) — CSV/TSV/JSONL/JSON/XLSX/Parquet into a new draft
+  - `POST /datasets/{id}/versions/paste` (`{text, actor}`), `.../derive` (`{fromVersionId}`), `.../from-runs` (`{workflowId?, projectId?}`) — other ways to start a draft
+  - `GET /datasets/{id}/versions`, `GET .../versions/{vid}` (draft: with preview; frozen: with `verified`), `GET .../versions/{vid}/rows?split=`
+  - `PUT .../versions/{vid}/recipe` — save a draft's recipe, returns the preview; `POST .../preview` — try a recipe without saving
+  - `POST .../versions/{vid}/freeze` (`{actor, note}`) — freeze; refused while a check fails
+  - `GET .../history` (ledger), `.../used-by` (fine-tunes, adapters), `.../diff/{other}`; `DELETE` drafts only
+- `GET /adapters/{id}/lineage` — adapter → fine-tune run → dataset version and hash, with whether the version still verifies
 - `GET/POST /workflows` — Workflow definitions
 - `GET /templates` — Workflow templates
 - `GET/POST /runs` — Workflow runs with full audit trail. `POST` needs `initiator`; `purpose` is `decision` (default) or `test`. `GET` hides voided runs unless `?include_voided=true`. There is no `DELETE`.
@@ -48,9 +56,43 @@ If Ollama isn't reachable, calls return deterministic stub results so the app ke
 - `POST /runs/{id}/void` (`{actor, reason}`) — Withdraw a run; it stays stored, chained and exportable
 - `GET /ledger`, `GET /ledger/head`, `GET /ledger/verify` — The hash-chained integrity ledger and its chain head
 - `GET /runs/{id}/audit` — Self-contained audit record (`?format=json|md`, `?download=true`)
-- `POST /finetune`, `GET /finetune/{id}` — Real QLoRA fine-tune jobs with live progress and per-epoch accuracy/F1
+- `POST /finetune`, `GET /finetune/{id}` — Real QLoRA fine-tune jobs with live progress and per-epoch accuracy/F1. Optional `datasetVersionId`; default is the latest frozen version, else the latest draft. The run records the version, its hash (null for a draft) and split counts; test rows are held out and scored once after training. `DELETE` is refused while the produced adapter exists.
 - `GET /ollama/status` — Ollama daemon reachability (real probe)
 - `GET /ollama/models` — Locally pulled Ollama models (real `/api/tags`)
+
+## Dataset versions
+
+A dataset is a container; its content lives in versions. A **draft** holds
+the imported rows and a **recipe**, applied in this order: transforms (trim,
+lower/upper, underscores, truncate, replace, value map that can drop rows),
+computed columns (`"{Instrument}: {Clause text}"`), row ids, label check
+(classifier labels must be in the task's set), filters, dedup (exact, or
+near-identical by word-trigram Jaccard), sampling (all, random N, at most N
+per label; seeded) and split (random, stratified by label, by group column,
+or from a column; seeded; optionally keeping an earlier version's test rows).
+Every excluded row is listed with its stage and reason (`services/dataset_recipe.py`).
+
+**Freezing** applies the recipe once, refuses if a check fails, stores the
+finished rows and their split, and hashes rows + split + column roles + the
+task's label set (`dataset-v1`, `services/dataset_versions.py`). The recipe
+gets its own hash. The source rows are dropped; the source file's sha256 stays.
+A `dataset.frozen` ledger entry is written in the same transaction. A frozen
+version never changes; changes go into a new draft (`derive`).
+
+Rules that follow from it:
+- Fine-tuning uses the version's split per row, so every window of one
+  document stays on one side; test rows are never trained on.
+- An adapter trained on a draft can't move to `validated` or `published`.
+- A dataset behind a fine-tune run can't be deleted; a fine-tune run that
+  produced an existing adapter can't be deleted.
+- LabelLex publishes add a draft version to the project's one dataset.
+- Rows from reviewed runs (`from-runs`): approved, non-voided decision runs
+  only, with document text that still hashes to the run record; always train.
+- Datasets from before versions were frozen as v1 at startup
+  (`dataset.backfilled`), without a row-level split (fine-tuning keeps the
+  legacy 90/10 pair split for them).
+- A task prompt variable the rows don't have (e.g. `{clauses}`) is filled
+  from the text column when training pairs are built.
 
 ## Flow nodes
 
@@ -179,6 +221,10 @@ backend/
 │       ├── finetune_executor.py      # job runner + progress streaming
 │       ├── clause_extractor.py       # prospectus → citable clauses (real + marked-up)
 │       ├── mrel_clauses_dataset.py   # 200-row seed dataset
+│       ├── dataset_ingest.py         # upload parsing (CSV/JSONL/XLSX/Parquet)
+│       ├── dataset_recipe.py         # recipe: mapping, filters, dedup, sample, split
+│       ├── dataset_versions.py       # drafts, freeze + hash, backfill, training data
+│       ├── reviewed_runs.py          # rows from signed-off decision runs
 │       ├── templates.py              # seed workflow templates
 │       ├── audit.py                   # record hashing + audit-record export
 │       └── seed.py                   # lifespan-time seeding

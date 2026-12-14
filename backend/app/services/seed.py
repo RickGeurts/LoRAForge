@@ -21,7 +21,7 @@ from app.models.project import DEFAULT_PROJECT_ID, Project, ProjectTable
 from app.models.run import Run, RunTable
 from app.models.task import Task, TaskTable
 from app.models.workflow import Workflow, WorkflowTable
-from app.services import audit
+from app.services import audit, failure_layers
 from app.services.executor import execute_workflow, snapshot_workflow
 from app.services.mrel_clauses_dataset import build_mrel_clause_rows
 from app.services.templates import mrel_eligibility
@@ -395,37 +395,76 @@ _DEFAULT_VALIDATOR_RULES: list[dict] = [
 ]
 
 
+GENERIC_FAILURE_ONTOLOGY_ID = "generic_failures"
 MREL_FAILURE_ONTOLOGY_ID = "mrel_eligibility_failures"
 
-# (id, parent, label, description). A starting vocabulary for analysts to
-# reshape in the Failure ontologies tab, not a fixed taxonomy.
+# (id, parent, label, description). The generic layer: shared by every
+# project, so every project tags failures in the same base vocabulary and
+# adapters and projects can be compared. "System failures" follows the
+# layers of the failure-ontology draft (the app can detect these itself);
+# the rest are failure modes of AI output in any document workflow.
+_GENERIC_FAILURE_MODES: list[tuple[str, str | None, str, str]] = [
+    ("system", None, "System failures", "The machinery failed; the step could not produce an assessment."),
+    ("system_runtime", "system", "Runtime", "Model runtime unreachable or timed out, inference error, a write to disk failed."),
+    ("system_input", "system", "Input", "Document not found, unreadable or empty, or the wrong document."),
+    ("system_config", "system", "Configuration", "Workflow or governance setup wrong: no task template, adapter missing or incompatible, no rules."),
+    ("system_model", "system", "Unusable model output", "Output unparseable, covers only part of the input, or has no source anchor."),
+    ("system_rule", "system", "Rule could not be evaluated", "A deterministic check errored: missing field or bad expression."),
+    ("ai_reading", None, "Reading the source", "The text the step worked from was incomplete or misread."),
+    ("ai_missed_text", "ai_reading", "Missed text", "Relevant text in the source was not picked up."),
+    ("ai_misread_table", "ai_reading", "Misread a table", "Values, rows or columns of a table read wrongly."),
+    ("ai_unreadable", "ai_reading", "Unreadable or scanned text", "Image-only pages, broken text layer or encoding."),
+    ("ai_labelling", None, "Labelling", "The step put the wrong label or boundary on what it found."),
+    ("ai_wrong_label", "ai_labelling", "Wrong label", "A passage or instrument got the wrong class."),
+    ("ai_wrong_span", "ai_labelling", "Wrong span or boundary", "Cut too short or ran on too long."),
+    ("ai_wrong_reference", "ai_labelling", "Wrong source reference", "The cited page or section does not hold the text."),
+    ("ai_reasoning", None, "Reasoning", "The conclusion does not follow from the source."),
+    ("ai_unsupported_claim", "ai_reasoning", "Unsupported claim", "States something the source does not say."),
+    ("ai_contradicts_source", "ai_reasoning", "Contradicts the source", "Says the opposite of what the source says."),
+    ("ai_output", None, "Output", "The answer is right or wrong, but not usable as given."),
+    ("ai_malformed", "ai_output", "Malformed or incomplete answer", "Missing fields, wrong format, cut off."),
+    ("ai_miscalibrated", "ai_output", "Confidence does not match quality", "Sure of a wrong answer, or unsure of a right one."),
+]
+
+# The MREL project layer: (id, parent, label, description). Its four
+# categories specialise generic branches; parents outside this list are
+# generic modes.
 _MREL_FAILURE_MODES: list[tuple[str, str | None, str, str]] = [
-    ("extraction", None, "Document extraction", "Prospectus text did not come through correctly."),
+    ("extraction", "ai_reading", "Document extraction", "Prospectus text did not come through correctly."),
     ("extraction_tables", "extraction", "Table extraction", "Terms tables or final-terms schedules misread."),
     ("extraction_scanned", "extraction", "Scanned or image-only pages", "Pages without a text layer."),
     ("extraction_language", "extraction", "Non-English prospectus", "Language or mixed-language text not handled."),
     ("extraction_doc_mixup", "extraction", "Base prospectus vs final terms", "Read the wrong document of the programme."),
     ("extraction_defined_terms", "extraction", "Defined terms not resolved", "Cross-references and defined terms left unresolved."),
-    ("clauses", None, "Clause identification", "The right clause was not found or anchored."),
+    ("clauses", "ai_reading", "Clause identification", "The right clause was not found or anchored."),
     ("clauses_missed", "clauses", "Missed clause", "A relevant clause exists but was not extracted."),
     ("clauses_wrong", "clauses", "Wrong clause", "An irrelevant passage was treated as the clause."),
     ("clauses_anchor", "clauses", "Wrong source page or anchor", "The cited page or section does not hold the clause."),
     ("clauses_boundary", "clauses", "Clause boundary", "Clause cut too short or run on too long."),
-    ("reasoning", None, "Regulatory reasoning", "CRR/BRRD applied incorrectly to the clause."),
+    ("reasoning", "ai_reasoning", "Regulatory reasoning", "CRR/BRRD applied incorrectly to the clause."),
     ("reasoning_under", "reasoning", "Under-inference", "Missed an implication the text supports."),
     ("reasoning_over", "reasoning", "Over-inference", "Concluded more than the text says."),
     ("reasoning_ranking", "reasoning", "Ranking and subordination", "Insolvency ranking misread."),
     ("reasoning_maturity", "reasoning", "Maturity and call dates", "Residual maturity, calls or incentives to redeem misjudged."),
     ("reasoning_issuer", "reasoning", "Issuer and group structure", "Resolution entity versus subsidiary confused."),
     ("reasoning_bail_in", "reasoning", "Governing law and bail-in recognition", "Third-country law or contractual recognition misjudged."),
-    ("rules", None, "Rules interpretation", "The regulatory rule itself was handled wrongly."),
+    ("rules", "ai_reasoning", "Rules interpretation", "The regulatory rule itself was handled wrongly."),
     ("rules_source", "rules", "Rule source selection", "Applied the wrong source (CRR 72b, BRRD 45b, SRB MREL policy)."),
     ("rules_representation", "rules", "Logic representation", "The rule is encoded wrongly in the validator."),
     ("rules_interpretation", "rules", "Logic interpretation", "The rule is right but applied to the wrong field or value."),
 ]
 
-# Which branches each node of the MREL template can fail in.
+# Which branches (generic or MREL) each node of the MREL template can
+# fail in.
 _MREL_NODE_SCOPES: dict[str, list[str]] = {
+    "document_handler": ["system", "extraction", "ai_missed_text", "ai_unreadable"],
+    "clause_extractor": ["system", "clauses", "ai_labelling"],
+    "classifier": ["system", "reasoning", "ai_labelling", "ai_reasoning", "ai_output"],
+    "validator": ["system", "rules"],
+}
+# Scopes the template shipped with before the generic layer; a node still
+# carrying exactly these is moved to the scopes above.
+_MREL_NODE_SCOPES_BEFORE_LAYERS: dict[str, list[str]] = {
     "document_handler": ["extraction"],
     "clause_extractor": ["extraction", "clauses"],
     "classifier": ["reasoning"],
@@ -433,8 +472,29 @@ _MREL_NODE_SCOPES: dict[str, list[str]] = {
 }
 
 
+def _generic_failure_ontology() -> FailureOntology:
+    return FailureOntology(
+        id=GENERIC_FAILURE_ONTOLOGY_ID,
+        name="Generic failure modes",
+        description=(
+            "The shared base layer: system failures the app detects and "
+            "failure modes of AI output in any document workflow. Project "
+            "layers extend it."
+        ),
+        version="1",
+        projectId=None,
+        modes=[
+            FailureMode(id=i, parentId=p, label=label, description=d)
+            for i, p, label, d in _GENERIC_FAILURE_MODES
+        ],
+        createdAt=_SEED_TS,
+        updatedAt=_SEED_TS,
+    )
+
+
 def _seed_failure_ontologies() -> list[FailureOntology]:
     return [
+        _generic_failure_ontology(),
         FailureOntology(
             id=MREL_FAILURE_ONTOLOGY_ID,
             name="MREL eligibility failure modes",
@@ -444,14 +504,89 @@ def _seed_failure_ontologies() -> list[FailureOntology]:
             ),
             version="1",
             projectId=DEFAULT_PROJECT_ID,
+            extendsId=GENERIC_FAILURE_ONTOLOGY_ID,
+            extendsVersion="1",
             modes=[
                 FailureMode(id=i, parentId=p, label=label, description=d)
                 for i, p, label, d in _MREL_FAILURE_MODES
             ],
             createdAt=_SEED_TS,
             updatedAt=_SEED_TS,
-        )
+        ),
     ]
+
+
+def _snapshot_failure_ontologies(session: Session) -> None:
+    """Every ontology's current version is on record, for pinning."""
+    for row in session.exec(select(FailureOntologyTable)).all():
+        failure_layers.record_version(session, row.to_api())
+    session.flush()
+
+
+def _layer_failure_ontologies(session: Session) -> None:
+    """Databases from before layers: add the generic layer and put the
+    MREL tree on top of it.
+
+    Runs only while the generic layer is missing and no ontology extends
+    anything yet. The MREL categories that are still top-level move under
+    their generic branch (a new MREL version; past tags keep their own
+    copy of label and path), and template nodes still scoped exactly as
+    seeded get the scopes that include the generic branches. Anything the
+    analyst reshaped is left alone.
+    """
+    if session.get(FailureOntologyTable, GENERIC_FAILURE_ONTOLOGY_ID) is not None:
+        return
+    rows = session.exec(select(FailureOntologyTable)).all()
+    if not rows or any(r.extends_id for r in rows):
+        return
+    generic = _generic_failure_ontology()
+    session.add(FailureOntologyTable.from_api(generic))
+    failure_layers.record_version(session, generic)
+
+    mrel = session.get(FailureOntologyTable, MREL_FAILURE_ONTOLOGY_ID)
+    if mrel is None:
+        session.flush()
+        return
+    generic_ids = {m.id for m in generic.modes}
+    if any(m.get("id") in generic_ids for m in mrel.modes or []):
+        session.flush()
+        return  # an id clash: leave it standalone rather than guess
+    seeded_parent = {i: p for i, p, _, _ in _MREL_FAILURE_MODES}
+    modes = []
+    for m in mrel.modes or []:
+        if m.get("parent_id") is None and seeded_parent.get(m.get("id")) in generic_ids:
+            m = {**m, "parent_id": seeded_parent[m["id"]]}
+        modes.append(m)
+    current = mrel.to_api()
+    mrel.modes = modes
+    mrel.extends_id = GENERIC_FAILURE_ONTOLOGY_ID
+    mrel.extends_version = generic.version
+    try:
+        mrel.version = str(int(current.version) + 1)
+    except ValueError:
+        mrel.version = f"{current.version}.1"
+    mrel.updated_at = datetime.now(timezone.utc)
+    session.add(mrel)
+    session.flush()
+    failure_layers.record_version(session, mrel.to_api())
+
+    for wf_row in session.exec(select(WorkflowTable)).all():
+        changed = False
+        nodes = []
+        for n in wf_row.nodes or []:
+            scope = n.get("failure_mode_scope")
+            if (
+                n.get("failure_ontology_id") == MREL_FAILURE_ONTOLOGY_ID
+                and scope is not None
+                and scope == _MREL_NODE_SCOPES_BEFORE_LAYERS.get(n.get("type"))
+            ):
+                n = {**n, "failure_mode_scope": list(_MREL_NODE_SCOPES[n["type"]])}
+                changed = True
+            nodes.append(n)
+        if changed:
+            wf_row.nodes = nodes
+            session.add(wf_row)
+    session.flush()
 
 
 def _seed_workflows() -> list[Workflow]:
@@ -737,6 +872,9 @@ def seed_if_empty(session: Session) -> None:
         _ensure_default_project(session)
         for ontology in _seed_failure_ontologies():
             session.add(FailureOntologyTable.from_api(ontology))
+        session.flush()
+    _snapshot_failure_ontologies(session)
+    _layer_failure_ontologies(session)
     if session.exec(select(WorkflowTable)).first() is None:
         _ensure_default_project(session)
         for workflow in _seed_workflows():

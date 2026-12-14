@@ -245,6 +245,22 @@ def move_item(payload: MoveRequest, session: Session = Depends(get_session)) -> 
         if onto is None:
             raise HTTPException(status_code=404, detail="Failure ontology not found")
         if target is not None:
+            layers = [
+                r.name
+                for r in session.exec(
+                    select(FailureOntologyTable).where(
+                        FailureOntologyTable.extends_id == onto.id
+                    )
+                ).all()
+            ]
+            if layers:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Project layers are built on this generic layer "
+                        f"({', '.join(layers)}); it has to stay shared."
+                    ),
+                )
             users = [
                 f"{wf.name} / {node.label}"
                 for wf in session.exec(select(WorkflowTable)).all()

@@ -29,6 +29,7 @@ import {
   api,
   type Adapter,
   type DocumentEntry,
+  allModes,
   type FailureOntology,
   type NodeGroup,
   type RuleInstance,
@@ -1956,7 +1957,24 @@ function FailureOntologyBindingConfig({
   const boundId = node.data.failureOntologyId;
   const ontology = ontologies.find((o) => o.id === boundId) ?? null;
   const scope = node.data.failureModeScope;
-  const categories = ontology ? ontology.modes.filter((m) => m.parentId === null) : [];
+  // A project layer offers its generic categories and the project's own
+  // branches (those hanging off a generic mode, or top-level).
+  const everyMode = ontology ? allModes(ontology) : [];
+  const genericIds = new Set((ontology?.inheritedModes ?? []).map((m) => m.id));
+  const genericCategories = (ontology?.inheritedModes ?? []).filter((m) => m.parentId === null);
+  const ownBranches = ontology
+    ? ontology.modes.filter((m) => m.parentId === null || genericIds.has(m.parentId))
+    : [];
+  const offered = new Set([...genericCategories, ...ownBranches].map((m) => m.id));
+  // Anything scoped that isn't offered above (a deeper mode) still shows,
+  // so it can be seen and removed.
+  const extra = everyMode.filter((m) => scope.includes(m.id) && !offered.has(m.id));
+  const chipGroups: { title: string | null; modes: typeof everyMode }[] = ontology?.extendsId
+    ? [
+        { title: "Generic", modes: genericCategories },
+        { title: "This project", modes: [...ownBranches, ...extra] },
+      ]
+    : [{ title: null, modes: [...ownBranches, ...extra] }];
 
   const toggle = (modeId: string) => {
     const next = scope.includes(modeId)
@@ -2002,25 +2020,32 @@ function FailureOntologyBindingConfig({
           <p className="text-[11px] text-zinc-500">
             Which branches can this step fail in? None ticked = the whole tree.
           </p>
-          <div className="flex flex-wrap gap-1.5">
-            {categories.map((c) => {
-              const on = scope.includes(c.id);
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => toggle(c.id)}
-                  className={`text-xs px-2 py-1 rounded-full border transition-colors ${
-                    on
-                      ? "bg-brand-600 text-white border-brand-600 dark:bg-brand-300 dark:text-zinc-950 dark:border-brand-300"
-                      : "border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:border-zinc-500"
-                  }`}
-                >
-                  {c.label}
-                </button>
-              );
-            })}
-          </div>
+          {chipGroups.map((group) => (
+            <div key={group.title ?? "all"} className="space-y-1">
+              {group.title ? (
+                <p className="text-[10px] uppercase tracking-wide text-zinc-400">{group.title}</p>
+              ) : null}
+              <div className="flex flex-wrap gap-1.5">
+                {group.modes.map((c) => {
+                  const on = scope.includes(c.id);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => toggle(c.id)}
+                      className={`text-xs px-2 py-1 rounded-full border transition-colors ${
+                        on
+                          ? "bg-brand-600 text-white border-brand-600 dark:bg-brand-300 dark:text-zinc-950 dark:border-brand-300"
+                          : "border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:border-zinc-500"
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </div>
       ) : null}
       <p className="text-[11px] text-zinc-500 leading-relaxed">

@@ -122,8 +122,32 @@ class FailureTag(BaseModel):
     mode_id: str = PydanticField(alias="modeId")
     mode_label: str = PydanticField(alias="modeLabel")
     mode_path: list[str] = PydanticField(default_factory=list, alias="modePath")
+    # Set only when the step's ontology is a project layer: the generic
+    # layer and the version it pinned, and True when the tagged mode is a
+    # generic one rather than the project's own.
+    base_ontology_id: str | None = PydanticField(default=None, alias="baseOntologyId")
+    base_ontology_version: str | None = PydanticField(
+        default=None, alias="baseOntologyVersion"
+    )
+    mode_is_generic: bool | None = PydanticField(default=None, alias="modeIsGeneric")
 
     model_config = {"populate_by_name": True}
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_layer(self, handler):  # type: ignore[no-untyped-def]
+        # Tags are hashed into the record; tags from before layers existed
+        # must dump exactly as they did.
+        data = handler(self)
+        if isinstance(data, dict):
+            for attr, alias in (
+                ("base_ontology_id", "baseOntologyId"),
+                ("base_ontology_version", "baseOntologyVersion"),
+                ("mode_is_generic", "modeIsGeneric"),
+            ):
+                if getattr(self, attr) is None:
+                    data.pop(alias, None)
+                    data.pop(attr, None)
+        return data
 
 
 class FailureTagInput(BaseModel):

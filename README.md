@@ -68,6 +68,7 @@ App at http://localhost:3000. Pages hit the FastAPI backend at `http://127.0.0.1
 | React Flow workflow editor | ✅ real |
 | Review gates: no-code review form builder for Human Review, reviewer screen with a hash-checked document pane, server-checked answers in the audit record | ✅ real |
 | Projects: workflows, failure ontologies and datasets grouped per workstream, sidebar project switcher, runs frozen to their project | ✅ real |
+| Failure ontologies in two layers: a shared generic layer (system failures + universal AI failure modes) and project layers that extend a pinned version of it; double-click a bubble to rename it | ✅ real |
 
 ## License
 

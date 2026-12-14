@@ -1,4 +1,4 @@
-import { api, type FailureOntology, type Run } from "@/lib/api";
+import { allModes, api, type FailureOntology, type Run } from "@/lib/api";
 import type { TaggableStep } from "@/components/review-panel";
 
 /**
@@ -17,7 +17,9 @@ export async function taggableStepsFor(run: Run): Promise<TaggableStep[]> {
     ids.map((oid) =>
       api
         .failureOntology(oid)
-        .then((o) => ontologies.set(oid, o))
+        // Both layers as one tree: a step on a project layer can be
+        // tagged with generic modes and the project's own.
+        .then((o) => ontologies.set(oid, { ...o, modes: allModes(o), inheritedModes: [] }))
         .catch(() => undefined),
     ),
   );

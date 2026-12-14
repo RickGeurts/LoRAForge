@@ -138,6 +138,11 @@ export type FailureTag = {
   modeLabel: string;
   // Labels from the top-level category down, as they stood at review time.
   modePath: string[];
+  // Only on a project layer: the generic layer and pinned version, and
+  // whether the mode itself came from the generic layer.
+  baseOntologyId?: string;
+  baseOntologyVersion?: string;
+  modeIsGeneric?: boolean;
 };
 
 export type ReviewRecord = {
@@ -341,10 +346,27 @@ export type FailureOntology = {
   version: string;
   // null = shared: any project's workflows may bind it.
   projectId: string | null;
+  // Project layer: the generic (shared) ontology it builds on and the
+  // pinned version of it. null for a standalone or generic ontology.
+  extendsId?: string | null;
+  extendsVersion?: string | null;
+  // This layer's own modes only.
   modes: FailureMode[];
+  // Generic modes from the pinned version: read-only here. Positions are
+  // this layer's layout of them.
+  inheritedModes?: FailureMode[];
+  // The generic layer's current version (to offer an upgrade).
+  extendsLatestVersion?: string | null;
+  // Project layers built on this ontology (when it is a generic layer).
+  extendedBy?: string[];
   createdAt: string;
   updatedAt: string;
 };
+
+/** Both layers as one list: generic modes first, then the layer's own. */
+export function allModes(o: FailureOntology): FailureMode[] {
+  return [...(o.inheritedModes ?? []), ...o.modes];
+}
 
 export type FailureOntologyWrite = {
   id?: string;
@@ -352,7 +374,11 @@ export type FailureOntologyWrite = {
   description: string;
   // Only read on create; ownership changes go through api.moveToProject.
   projectId?: string | null;
+  // Omit both to keep the current pin; extendsId null detaches.
+  extendsId?: string | null;
+  extendsVersion?: string | null;
   modes: FailureMode[];
+  inheritedLayout?: Record<string, { x: number; y: number }>;
 };
 
 export type FailureOntologyStats = {
@@ -367,6 +393,9 @@ export type FailureOntologyStats = {
     modeLabel: string;
     count: number;
   }[];
+  // Tags per project and mode; on a generic layer, tags made through its
+  // project layers are counted at the generic mode they fall under.
+  byProject?: { projectId: string | null; modeId: string; count: number }[];
 };
 
 export type TraceStatus = "ok" | "warn" | "error";
@@ -916,6 +945,8 @@ export const api = {
     request<FailureOntology[]>(`/failure-ontologies${projectQuery(projectId)}`),
   failureOntology: (id: string) =>
     request<FailureOntology>(`/failure-ontologies/${id}`),
+  failureOntologyVersion: (id: string, version: string) =>
+    request<FailureOntology>(`/failure-ontologies/${id}/versions/${version}`),
   failureOntologyStats: (id: string) =>
     request<FailureOntologyStats>(`/failure-ontologies/${id}/stats`),
   createFailureOntology: (payload: FailureOntologyWrite) =>

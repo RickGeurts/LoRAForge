@@ -29,8 +29,22 @@ export function groupedModes(step: TaggableStep): { category: FailureMode; modes
     list.push(m);
     byParent.set(m.parentId, list);
   }
+  const byId = new Map(modes.map((m) => [m.id, m]));
+  const scoped = new Set(step.scope);
+  // A scoped branch that sits inside another scoped branch is already
+  // listed under it.
+  const insideAnother = (m: FailureMode) => {
+    let cur = m.parentId ? byId.get(m.parentId) : undefined;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur.id)) {
+      if (scoped.has(cur.id)) return true;
+      seen.add(cur.id);
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    return false;
+  };
   const roots = step.scope.length
-    ? modes.filter((m) => step.scope.includes(m.id))
+    ? modes.filter((m) => scoped.has(m.id) && !insideAnother(m))
     : modes.filter((m) => m.parentId === null);
   return roots.map((category) => {
     const out: FailureMode[] = [];

@@ -17,11 +17,13 @@ export default async function FailureOntologyPage({
   let ontology: Awaited<ReturnType<typeof api.failureOntology>>;
   let stats: Awaited<ReturnType<typeof api.failureOntologyStats>> | null = null;
   let workflows: Awaited<ReturnType<typeof api.workflows>> = [];
+  let all: Awaited<ReturnType<typeof api.failureOntologies>> = [];
   try {
-    [ontology, stats, workflows] = await Promise.all([
+    [ontology, stats, workflows, all] = await Promise.all([
       api.failureOntology(id),
       api.failureOntologyStats(id).catch(() => null),
       api.workflows().catch(() => []),
+      api.failureOntologies().catch(() => []),
     ]);
   } catch (e) {
     if (e instanceof Error && /404/.test(e.message)) notFound();
@@ -57,6 +59,8 @@ export default async function FailureOntologyPage({
         ontology={ontology}
         stats={stats}
         workflows={workflows}
+        generics={all.filter((o) => o.projectId === null && !o.extendsId && o.id !== ontology.id)}
+        projectNames={Object.fromEntries(projects.map((p) => [p.id, p.name]))}
       />
     </div>
   );

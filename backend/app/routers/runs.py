@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 from app.db import get_session
 from app.models.adapter import AdapterTable
 from app.models.failure_ontology import FailureOntologyTable
+from app.services import failure_layers
 from app.models.run import (
     FailureTag,
     FailureTagInput,
@@ -80,7 +81,11 @@ def _resolve_failure_tags(
                 status_code=422,
                 detail=f"Failure ontology {node.failure_ontology_id!r} no longer exists.",
             )
-        ontology = onto_row.to_api()
+        layered = failure_layers.resolve(session, onto_row)
+        generic_ids = {m.id for m in layered.inherited_modes}
+        # Both layers as one tree: a project layer's step can be tagged
+        # with a generic mode or with one of the project's own.
+        ontology = layered.effective()
         mode = ontology.mode(req.mode_id)
         allowed = (
             ontology.descendants_or_self(node.failure_mode_scope)
@@ -104,6 +109,11 @@ def _resolve_failure_tags(
                 modeId=mode.id,
                 modeLabel=mode.label,
                 modePath=ontology.path(mode.id),
+                # Only on a project layer: which generic version it was
+                # pinned to, and whether the mode itself is generic.
+                baseOntologyId=layered.extends_id,
+                baseOntologyVersion=layered.extends_version,
+                modeIsGeneric=True if mode.id in generic_ids else None,
             )
         )
     return tags

@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 
 from app.db import get_session
 from app.models.failure_ontology import FailureOntologyTable
+from app.services import failure_layers
 from app.models.workflow import Workflow, WorkflowTable
 from app.routers.projects import require_project
 
@@ -44,7 +45,8 @@ def _check_failure_bindings(workflow: Workflow, session: Session) -> None:
                     "from this workflow's project or a shared one."
                 ),
             )
-        known = {m["id"] for m in row.modes or []}
+        # A project layer's node may scope to generic branches too.
+        known = {m.id for m in failure_layers.resolve(session, row).all_modes()}
         missing = [m for m in node.failure_mode_scope if m not in known]
         if missing:
             raise HTTPException(

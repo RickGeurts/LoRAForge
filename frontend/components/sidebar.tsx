@@ -12,6 +12,7 @@ import {
   GraduationCap,
   PlayCircle,
   Settings,
+  Network,
 } from "lucide-react";
 
 const NAV = [
@@ -23,6 +24,7 @@ const NAV = [
   { href: "/datasets", label: "Datasets", icon: Database },
   { href: "/finetune", label: "Fine-tune", icon: GraduationCap },
   { href: "/runs", label: "Runs", icon: PlayCircle },
+  { href: "/failure-ontologies", label: "Failure ontologies", icon: Network },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
 

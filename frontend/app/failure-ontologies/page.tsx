@@ -1,0 +1,80 @@
+import Link from "next/link";
+
+import { NewFailureOntologyForm } from "@/components/new-failure-ontology-form";
+import { PageHeader } from "@/components/page-header";
+import { api } from "@/lib/api";
+
+export default async function FailureOntologiesPage() {
+  let ontologies: Awaited<ReturnType<typeof api.failureOntologies>> = [];
+  let workflows: Awaited<ReturnType<typeof api.workflows>> = [];
+  let error: string | null = null;
+  try {
+    [ontologies, workflows] = await Promise.all([
+      api.failureOntologies(),
+      api.workflows().catch(() => []),
+    ]);
+  } catch (e) {
+    error = e instanceof Error ? e.message : "Unknown error";
+  }
+
+  const bindings = (id: string) =>
+    workflows.reduce(
+      (s, w) => s + w.nodes.filter((n) => n.failureOntologyId === id).length,
+      0,
+    );
+
+  return (
+    <div className="flex flex-col">
+      <PageHeader
+        title="Failure ontologies"
+        description="Draw what can go wrong in a workflow context. Bind an ontology to workflow nodes, and reviewers tag failing steps with its modes at Human Review, so you can see where errors cluster."
+      />
+      <section className="px-8 py-6 space-y-5 max-w-3xl">
+        {error ? (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-900 p-4 text-sm text-amber-900 dark:text-amber-200">
+            Backend unreachable — start the FastAPI server on :8001. ({error})
+          </div>
+        ) : null}
+
+        <NewFailureOntologyForm />
+
+        {error ? null : ontologies.length === 0 ? (
+          <p className="text-sm text-zinc-500">No failure ontologies yet.</p>
+        ) : (
+          <div className="space-y-3">
+            {ontologies.map((o) => {
+              const categories = o.modes.filter((m) => m.parentId === null);
+              const bound = bindings(o.id);
+              return (
+                <Link
+                  key={o.id}
+                  href={`/failure-ontologies/${o.id}`}
+                  className="block rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors p-5"
+                >
+                  <div className="flex items-baseline gap-3">
+                    <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
+                      {o.name}
+                    </h2>
+                    <span className="text-xs text-zinc-500">v{o.version}</span>
+                  </div>
+                  {o.description ? (
+                    <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+                      {o.description}
+                    </p>
+                  ) : null}
+                  <p className="mt-2 text-xs text-zinc-500">
+                    {categories.map((c) => c.label).join(" · ") || "No categories"}
+                  </p>
+                  <p className="mt-1 text-xs text-zinc-500">
+                    {o.modes.length} modes · bound to {bound} node
+                    {bound === 1 ? "" : "s"} · Open editor →
+                  </p>
+                </Link>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

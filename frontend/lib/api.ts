@@ -1,6 +1,20 @@
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8001";
 
+// Keeps the status in the message (callers match /404/) and adds the
+// backend's `detail`, which says *why* — e.g. which ontology mode a
+// workflow node still points at.
+async function failureMessage(path: string, res: Response): Promise<string> {
+  let detail = "";
+  try {
+    const body = (await res.json()) as { detail?: unknown };
+    if (typeof body.detail === "string") detail = ` — ${body.detail}`;
+  } catch {
+    detail = "";
+  }
+  return `API ${path} failed: ${res.status} ${res.statusText}${detail}`;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     cache: "no-store",
@@ -8,7 +22,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!res.ok) {
-    throw new Error(`API ${path} failed: ${res.status} ${res.statusText}`);
+    throw new Error(await failureMessage(path, res));
   }
   return (await res.json()) as T;
 }
@@ -20,7 +34,7 @@ async function requestVoid(path: string, init?: RequestInit): Promise<void> {
     ...init,
   });
   if (!res.ok) {
-    throw new Error(`API ${path} failed: ${res.status} ${res.statusText}`);
+    throw new Error(await failureMessage(path, res));
   }
 }
 
@@ -47,6 +61,10 @@ export type WorkflowNode = {
   config: Record<string, unknown>;
   position: { x: number; y: number } | null;
   adapterId: string | null;
+  // Failure ontology a reviewer tags this step with, and the branches of
+  // it that apply here (empty or absent = the whole tree).
+  failureOntologyId?: string | null;
+  failureModeScope?: string[];
 };
 
 export type WorkflowEdge = { id: string; source: string; target: string };
@@ -75,6 +93,17 @@ export type RunStatus =
 
 export type ReviewDecisionValue = "approved" | "rejected";
 
+export type FailureTag = {
+  nodeId: string;
+  nodeLabel: string;
+  ontologyId: string;
+  ontologyVersion: string;
+  modeId: string;
+  modeLabel: string;
+  // Labels from the top-level category down, as they stood at review time.
+  modePath: string[];
+};
+
 export type ReviewRecord = {
   nodeId: string;
   nodeLabel: string;
@@ -82,12 +111,55 @@ export type ReviewRecord = {
   reviewer: string;
   note: string;
   reviewedAt: string;
+  failureTags?: FailureTag[];
 };
 
 export type ReviewDecision = {
   decision: ReviewDecisionValue;
   reviewer?: string;
   note?: string;
+  failureTags?: { nodeId: string; modeId: string }[];
+};
+
+export type FailureMode = {
+  id: string;
+  label: string;
+  description: string;
+  // null = a top-level category.
+  parentId: string | null;
+  position: { x: number; y: number } | null;
+};
+
+export type FailureOntology = {
+  id: string;
+  name: string;
+  description: string;
+  // Bumped by the backend whenever the vocabulary (not the layout) changes.
+  version: string;
+  modes: FailureMode[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type FailureOntologyWrite = {
+  id?: string;
+  name: string;
+  description: string;
+  modes: FailureMode[];
+};
+
+export type FailureOntologyStats = {
+  reviewedRuns: number;
+  totalTags: number;
+  byMode: { modeId: string; count: number }[];
+  byNode: {
+    workflowId: string;
+    nodeId: string;
+    nodeLabel: string;
+    modeId: string;
+    modeLabel: string;
+    count: number;
+  }[];
 };
 
 export type TraceStatus = "ok" | "warn" | "error";
@@ -505,4 +577,19 @@ export const api = {
     },
   ) => request<Task>(`/tasks/${id}`, { ...json(payload), method: "PUT" }),
   deleteTask: (id: string) => requestVoid(`/tasks/${id}`, { method: "DELETE" }),
+
+  failureOntologies: () => request<FailureOntology[]>("/failure-ontologies"),
+  failureOntology: (id: string) =>
+    request<FailureOntology>(`/failure-ontologies/${id}`),
+  failureOntologyStats: (id: string) =>
+    request<FailureOntologyStats>(`/failure-ontologies/${id}/stats`),
+  createFailureOntology: (payload: FailureOntologyWrite) =>
+    request<FailureOntology>("/failure-ontologies", json(payload)),
+  replaceFailureOntology: (id: string, payload: FailureOntologyWrite) =>
+    request<FailureOntology>(`/failure-ontologies/${id}`, {
+      ...json(payload),
+      method: "PUT",
+    }),
+  deleteFailureOntology: (id: string) =>
+    requestVoid(`/failure-ontologies/${id}`, { method: "DELETE" }),
 };

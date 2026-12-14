@@ -12,6 +12,11 @@ from sqlmodel import Session, select
 
 from app.models.adapter import Adapter, AdapterTable, EvaluationMetrics
 from app.models.dataset import Dataset, DatasetTable
+from app.models.failure_ontology import (
+    FailureMode,
+    FailureOntology,
+    FailureOntologyTable,
+)
 from app.models.run import Run, RunTable
 from app.models.task import Task, TaskTable
 from app.models.workflow import Workflow, WorkflowTable
@@ -388,6 +393,64 @@ _DEFAULT_VALIDATOR_RULES: list[dict] = [
 ]
 
 
+MREL_FAILURE_ONTOLOGY_ID = "mrel_eligibility_failures"
+
+# (id, parent, label, description). A starting vocabulary for analysts to
+# reshape in the Failure ontologies tab, not a fixed taxonomy.
+_MREL_FAILURE_MODES: list[tuple[str, str | None, str, str]] = [
+    ("extraction", None, "Document extraction", "Prospectus text did not come through correctly."),
+    ("extraction_tables", "extraction", "Table extraction", "Terms tables or final-terms schedules misread."),
+    ("extraction_scanned", "extraction", "Scanned or image-only pages", "Pages without a text layer."),
+    ("extraction_language", "extraction", "Non-English prospectus", "Language or mixed-language text not handled."),
+    ("extraction_doc_mixup", "extraction", "Base prospectus vs final terms", "Read the wrong document of the programme."),
+    ("extraction_defined_terms", "extraction", "Defined terms not resolved", "Cross-references and defined terms left unresolved."),
+    ("clauses", None, "Clause identification", "The right clause was not found or anchored."),
+    ("clauses_missed", "clauses", "Missed clause", "A relevant clause exists but was not extracted."),
+    ("clauses_wrong", "clauses", "Wrong clause", "An irrelevant passage was treated as the clause."),
+    ("clauses_anchor", "clauses", "Wrong source page or anchor", "The cited page or section does not hold the clause."),
+    ("clauses_boundary", "clauses", "Clause boundary", "Clause cut too short or run on too long."),
+    ("reasoning", None, "Regulatory reasoning", "CRR/BRRD applied incorrectly to the clause."),
+    ("reasoning_under", "reasoning", "Under-inference", "Missed an implication the text supports."),
+    ("reasoning_over", "reasoning", "Over-inference", "Concluded more than the text says."),
+    ("reasoning_ranking", "reasoning", "Ranking and subordination", "Insolvency ranking misread."),
+    ("reasoning_maturity", "reasoning", "Maturity and call dates", "Residual maturity, calls or incentives to redeem misjudged."),
+    ("reasoning_issuer", "reasoning", "Issuer and group structure", "Resolution entity versus subsidiary confused."),
+    ("reasoning_bail_in", "reasoning", "Governing law and bail-in recognition", "Third-country law or contractual recognition misjudged."),
+    ("rules", None, "Rules interpretation", "The regulatory rule itself was handled wrongly."),
+    ("rules_source", "rules", "Rule source selection", "Applied the wrong source (CRR 72b, BRRD 45b, SRB MREL policy)."),
+    ("rules_representation", "rules", "Logic representation", "The rule is encoded wrongly in the validator."),
+    ("rules_interpretation", "rules", "Logic interpretation", "The rule is right but applied to the wrong field or value."),
+]
+
+# Which branches each node of the MREL template can fail in.
+_MREL_NODE_SCOPES: dict[str, list[str]] = {
+    "document_handler": ["extraction"],
+    "clause_extractor": ["extraction", "clauses"],
+    "classifier": ["reasoning"],
+    "validator": ["rules"],
+}
+
+
+def _seed_failure_ontologies() -> list[FailureOntology]:
+    return [
+        FailureOntology(
+            id=MREL_FAILURE_ONTOLOGY_ID,
+            name="MREL eligibility failure modes",
+            description=(
+                "What goes wrong when assessing an instrument's MREL "
+                "eligibility from its prospectus."
+            ),
+            version="1",
+            modes=[
+                FailureMode(id=i, parentId=p, label=label, description=d)
+                for i, p, label, d in _MREL_FAILURE_MODES
+            ],
+            createdAt=_SEED_TS,
+            updatedAt=_SEED_TS,
+        )
+    ]
+
+
 def _seed_workflows() -> list[Workflow]:
     wf = mrel_eligibility(workflow_id="wf_mrel_template", ts=_SEED_TS)
     docs_path = str(_SAMPLE_DOCS_DIR)
@@ -399,6 +462,9 @@ def _seed_workflows() -> list[Workflow]:
                 **node.config,
                 "rules": [dict(r) for r in _DEFAULT_VALIDATOR_RULES],
             }
+        if node.type in _MREL_NODE_SCOPES:
+            node.failure_ontology_id = MREL_FAILURE_ONTOLOGY_ID
+            node.failure_mode_scope = list(_MREL_NODE_SCOPES[node.type])
     return [wf]
 
 
@@ -614,6 +680,9 @@ def seed_if_empty(session: Session) -> None:
         for adapter in _seed_adapters():
             session.add(AdapterTable.from_api(adapter))
     _reconcile_datasets(session)
+    if session.exec(select(FailureOntologyTable)).first() is None:
+        for ontology in _seed_failure_ontologies():
+            session.add(FailureOntologyTable.from_api(ontology))
     if session.exec(select(WorkflowTable)).first() is None:
         for workflow in _seed_workflows():
             session.add(WorkflowTable.from_api(workflow))

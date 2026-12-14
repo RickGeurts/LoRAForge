@@ -466,6 +466,15 @@ def render_markdown(package: dict[str, Any]) -> str:
         lines.append(f"- At node: {review['nodeLabel']}")
         lines.append(f"- Reviewed at: {_fmt_ts(review['reviewedAt'])}")
         lines.append(f"- Note: {review['note'] or '—'}")
+        tags = review.get("failureTags") or []
+        if tags:
+            lines.append("- Failure modes tagged by the reviewer:")
+            for tag in tags:
+                path = " → ".join(tag.get("modePath") or [tag["modeLabel"]])
+                lines.append(
+                    f"  - {tag['nodeLabel']}: {path} "
+                    f"(ontology `{tag['ontologyId']}` v{tag['ontologyVersion']})"
+                )
         lines.append("")
 
     lines.append("## Execution trail")

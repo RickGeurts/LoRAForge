@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_serializer
 from pydantic import Field as PydanticField
 from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
@@ -102,6 +102,32 @@ class TraceEntry(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class FailureTag(BaseModel):
+    """A reviewer's statement of how one step went wrong.
+
+    Copies the mode's label, path and the ontology version as they stood
+    at review time: the ontology is editable, and a renamed or deleted
+    mode must not change what the reviewer is on record as having said.
+    """
+
+    node_id: str = PydanticField(alias="nodeId")
+    node_label: str = PydanticField(alias="nodeLabel")
+    ontology_id: str = PydanticField(alias="ontologyId")
+    ontology_version: str = PydanticField(alias="ontologyVersion")
+    mode_id: str = PydanticField(alias="modeId")
+    mode_label: str = PydanticField(alias="modeLabel")
+    mode_path: list[str] = PydanticField(default_factory=list, alias="modePath")
+
+    model_config = {"populate_by_name": True}
+
+
+class FailureTagInput(BaseModel):
+    node_id: str = PydanticField(alias="nodeId")
+    mode_id: str = PydanticField(alias="modeId")
+
+    model_config = {"populate_by_name": True}
+
+
 class ReviewRecord(BaseModel):
     """A human reviewer's sign-off on a run parked at a Human Review node.
 
@@ -115,8 +141,23 @@ class ReviewRecord(BaseModel):
     reviewer: str
     note: str = ""
     reviewed_at: datetime = PydanticField(alias="reviewedAt")
+    # What the reviewer found wrong, per step, in the vocabulary of the
+    # failure ontology bound to that step.
+    failure_tags: list[FailureTag] = PydanticField(
+        default_factory=list, alias="failureTags"
+    )
 
     model_config = {"populate_by_name": True}
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_tags(self, handler):  # type: ignore[no-untyped-def]
+        # The review is part of the hashed record. Reviews recorded before
+        # failure tags existed must dump exactly as they did then.
+        data = handler(self)
+        if isinstance(data, dict) and not self.failure_tags:
+            data.pop("failureTags", None)
+            data.pop("failure_tags", None)
+        return data
 
 
 class ReviewDecision(BaseModel):
@@ -127,6 +168,9 @@ class ReviewDecision(BaseModel):
     # themselves by name. Recorded verbatim in the audit trail.
     reviewer: str = "analyst"
     note: str = ""
+    failure_tags: list[FailureTagInput] = PydanticField(
+        default_factory=list, alias="failureTags"
+    )
 
     model_config = {"populate_by_name": True}
 

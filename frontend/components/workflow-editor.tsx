@@ -29,6 +29,7 @@ import {
   api,
   type Adapter,
   type DocumentEntry,
+  type FailureOntology,
   type NodeGroup,
   type RuleInstance,
   type RulePrimitive,
@@ -116,6 +117,8 @@ type FlowNodeData = {
   // Display-only — set during workflowToFlow so the node card can show
   // a human-readable badge without redoing the lookup on every render.
   adapterLabel: string | null;
+  failureOntologyId: string | null;
+  failureModeScope: string[];
 };
 
 type FlowNode = Node<FlowNodeData, "loraforge">;
@@ -143,6 +146,16 @@ function LoraForgeNode({ data }: NodeProps<FlowNode>) {
         </p>
       ) : data.group === "ai" ? (
         <p className="mt-1 text-[10px] text-zinc-400 italic">no adapter bound</p>
+      ) : null}
+      {data.failureOntologyId ? (
+        <p
+          className="mt-1 text-[10px] text-zinc-600 dark:text-zinc-400 truncate max-w-[180px]"
+          title={`Reviewers tag this step with failure ontology ${data.failureOntologyId}`}
+        >
+          ⚑ {data.failureModeScope.length > 0
+            ? `${data.failureModeScope.length} failure branch${data.failureModeScope.length === 1 ? "" : "es"}`
+            : "failure ontology"}
+        </p>
       ) : null}
       {data.nodeType === "document_handler" && data.config.path ? (
         <p className="mt-1 text-[10px] font-mono text-zinc-700 dark:text-zinc-300 bg-white/60 dark:bg-zinc-900/60 rounded px-1 py-0.5 truncate max-w-[180px]">
@@ -185,6 +198,8 @@ function workflowToFlow(
       config: n.config,
       adapterId: n.adapterId ?? null,
       adapterLabel: adapterLabelFor(n.adapterId ?? null, adapters),
+      failureOntologyId: n.failureOntologyId ?? null,
+      failureModeScope: n.failureModeScope ?? [],
     },
   }));
   const edges: Edge[] = workflow.edges.map((e) => ({
@@ -211,6 +226,8 @@ function flowToWorkflow(
       config: n.data.config,
       position: { x: n.position.x, y: n.position.y },
       adapterId: n.data.adapterId,
+      failureOntologyId: n.data.failureOntologyId,
+      failureModeScope: n.data.failureOntologyId ? n.data.failureModeScope : [],
     })),
     edges: edges.map((e) => ({
       id: e.id,
@@ -300,11 +317,13 @@ export function WorkflowEditor({
   adapters,
   aiTasks,
   primitives,
+  ontologies = [],
 }: {
   workflow: ApiWorkflow;
   adapters: Adapter[];
   aiTasks: Task[];
   primitives: RulePrimitive[];
+  ontologies?: FailureOntology[];
 }) {
   return (
     <ReactFlowProvider>
@@ -313,6 +332,7 @@ export function WorkflowEditor({
         adapters={adapters}
         aiTasks={aiTasks}
         primitives={primitives}
+        ontologies={ontologies}
       />
     </ReactFlowProvider>
   );
@@ -323,11 +343,13 @@ function EditorInner({
   adapters,
   aiTasks,
   primitives,
+  ontologies,
 }: {
   workflow: ApiWorkflow;
   adapters: Adapter[];
   aiTasks: Task[];
   primitives: RulePrimitive[];
+  ontologies: FailureOntology[];
 }) {
   const initial = useMemo(
     () => workflowToFlow(workflow, adapters),
@@ -380,6 +402,8 @@ function EditorInner({
           config: {},
           adapterId: null,
           adapterLabel: null,
+          failureOntologyId: null,
+          failureModeScope: [],
         },
       };
       setNodes((ns) => [...ns, newNode]);
@@ -486,6 +510,26 @@ function EditorInner({
           const next = { ...n.data.config, [key]: value };
           return { ...n, data: { ...n.data, config: next } };
         }),
+      );
+    },
+    [setNodes],
+  );
+
+  const setNodeFailureBinding = useCallback(
+    (nodeId: string, ontologyId: string | null, scope: string[]) => {
+      setNodes((ns) =>
+        ns.map((n) =>
+          n.id === nodeId
+            ? {
+                ...n,
+                data: {
+                  ...n.data,
+                  failureOntologyId: ontologyId,
+                  failureModeScope: ontologyId ? scope : [],
+                },
+              }
+            : n,
+        ),
       );
     },
     [setNodes],
@@ -602,6 +646,8 @@ function EditorInner({
           onConfigChange={setNodeConfigValue}
           onConfigField={setNodeConfigField}
           onLabelChange={setNodeLabel}
+          ontologies={ontologies}
+          onFailureBindingChange={setNodeFailureBinding}
         />
       ) : null}
     </div>
@@ -636,6 +682,8 @@ function NodeConfigDrawer({
   onConfigChange,
   onConfigField,
   onLabelChange,
+  ontologies,
+  onFailureBindingChange,
 }: {
   node: FlowNode;
   adapters: Adapter[];
@@ -647,6 +695,12 @@ function NodeConfigDrawer({
   onConfigChange: (nodeId: string, key: string, value: string | null) => void;
   onConfigField: (nodeId: string, key: string, value: unknown) => void;
   onLabelChange: (nodeId: string, label: string) => void;
+  ontologies: FailureOntology[];
+  onFailureBindingChange: (
+    nodeId: string,
+    ontologyId: string | null,
+    scope: string[],
+  ) => void;
 }) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -745,6 +799,11 @@ function NodeConfigDrawer({
               onAdapterChange={onAdapterChange}
             />
           ) : null}
+          <FailureOntologyBindingConfig
+            node={node}
+            ontologies={ontologies}
+            onChange={onFailureBindingChange}
+          />
           {!hasTypeSpecificConfig ? (
             <p className="text-sm text-zinc-500 leading-relaxed">
               This node runs deterministic logic and has no configurable
@@ -1707,6 +1766,94 @@ function AdapterBindingConfig({
         The bound adapter&apos;s base model is used at run time. If it
         isn&apos;t installed in Ollama, the executor falls back to an
         available model and the trace records a warning.
+      </p>
+    </section>
+  );
+}
+
+function FailureOntologyBindingConfig({
+  node,
+  ontologies,
+  onChange,
+}: {
+  node: FlowNode;
+  ontologies: FailureOntology[];
+  onChange: (nodeId: string, ontologyId: string | null, scope: string[]) => void;
+}) {
+  const boundId = node.data.failureOntologyId;
+  const ontology = ontologies.find((o) => o.id === boundId) ?? null;
+  const scope = node.data.failureModeScope;
+  const categories = ontology ? ontology.modes.filter((m) => m.parentId === null) : [];
+
+  const toggle = (modeId: string) => {
+    const next = scope.includes(modeId)
+      ? scope.filter((m) => m !== modeId)
+      : [...scope, modeId];
+    onChange(node.id, boundId, next);
+  };
+
+  return (
+    <section className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs uppercase tracking-wide text-zinc-500">
+          Failure ontology
+        </h3>
+        <a
+          href="/failure-ontologies"
+          target="_blank"
+          rel="noreferrer"
+          className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-50 underline"
+        >
+          Edit ontologies ↗
+        </a>
+      </div>
+      <select
+        value={boundId ?? ""}
+        onChange={(e) => onChange(node.id, e.target.value || null, [])}
+        className="block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm"
+      >
+        <option value="">(none — reviewers can&apos;t tag this step)</option>
+        {ontologies.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.name} v{o.version}
+          </option>
+        ))}
+      </select>
+      {boundId && !ontology ? (
+        <p className="text-[11px] text-red-700 dark:text-red-300">
+          Bound to {boundId}, which no longer exists. Pick another or clear it.
+        </p>
+      ) : null}
+      {ontology ? (
+        <div className="space-y-1">
+          <p className="text-[11px] text-zinc-500">
+            Which branches can this step fail in? None ticked = the whole tree.
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {categories.map((c) => {
+              const on = scope.includes(c.id);
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => toggle(c.id)}
+                  className={`text-xs px-2 py-1 rounded-full border transition-colors ${
+                    on
+                      ? "bg-zinc-900 text-zinc-50 border-zinc-900 dark:bg-zinc-50 dark:text-zinc-900 dark:border-zinc-50"
+                      : "border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:border-zinc-500"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+      <p className="text-[11px] text-zinc-500 leading-relaxed">
+        At Human Review, the reviewer can tag this step with these failure
+        modes. Tags go into the run&apos;s audit record and are counted on
+        the ontology map.
       </p>
     </section>
   );

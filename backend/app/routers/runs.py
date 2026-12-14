@@ -7,7 +7,10 @@ from sqlmodel import Session, select
 
 from app.db import get_session
 from app.models.adapter import AdapterTable
+from app.models.failure_ontology import FailureOntologyTable
 from app.models.run import (
+    FailureTag,
+    FailureTagInput,
     ReviewDecision,
     ReviewRecord,
     Run,
@@ -28,6 +31,78 @@ from app.services.executor import (
 )
 
 router = APIRouter(prefix="/runs", tags=["runs"])
+
+
+def _resolve_failure_tags(
+    row: RunTable, requested: list[FailureTagInput], session: Session
+) -> list[FailureTag]:
+    """Turn (node, mode) pairs into self-contained audit tags.
+
+    A tag is accepted only for a step that actually executed before the
+    review, and only with a mode from the ontology (and branch) that the
+    step was bound to in the graph as it ran.
+    """
+    if not requested:
+        return []
+    run = row.to_api()
+    if run.workflow_snapshot is not None:
+        nodes = {n.id: n for n in run.workflow_snapshot.nodes}
+    else:
+        live = session.get(WorkflowTable, row.workflow_id)
+        nodes = {n.id: n for n in live.to_api().nodes} if live else {}
+    executed = {e.node_id: e.label for e in run.trace}
+
+    tags: list[FailureTag] = []
+    seen: set[tuple[str, str]] = set()
+    for req in requested:
+        key = (req.node_id, req.mode_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        node = nodes.get(req.node_id)
+        if node is None or req.node_id not in executed:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Step {req.node_id!r} did not run before this review, so it can't be tagged.",
+            )
+        if node.failure_ontology_id is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Step {node.label!r} has no failure ontology bound.",
+            )
+        onto_row = session.get(FailureOntologyTable, node.failure_ontology_id)
+        if onto_row is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Failure ontology {node.failure_ontology_id!r} no longer exists.",
+            )
+        ontology = onto_row.to_api()
+        mode = ontology.mode(req.mode_id)
+        allowed = (
+            ontology.descendants_or_self(node.failure_mode_scope)
+            if node.failure_mode_scope
+            else {m.id for m in ontology.modes}
+        )
+        if mode is None or mode.id not in allowed:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Mode {req.mode_id!r} is not available for step "
+                    f"{node.label!r} in ontology {ontology.name!r}."
+                ),
+            )
+        tags.append(
+            FailureTag(
+                nodeId=node.id,
+                nodeLabel=executed.get(node.id) or node.label,
+                ontologyId=ontology.id,
+                ontologyVersion=ontology.version,
+                modeId=mode.id,
+                modeLabel=mode.label,
+                modePath=ontology.path(mode.id),
+            )
+        )
+    return tags
 
 
 @router.get("", response_model=list[Run], response_model_by_alias=True)
@@ -141,6 +216,7 @@ def review_run(
         reviewer=reviewer,
         note=payload.note.strip(),
         reviewedAt=datetime.now(timezone.utc),
+        failureTags=_resolve_failure_tags(row, payload.failure_tags, session),
     )
     resume = ResumeState(
         pending=pending,

@@ -16,12 +16,14 @@ export default async function WorkflowDetailPage({
   let adapters: Awaited<ReturnType<typeof api.adapters>> = [];
   let aiTasks: Awaited<ReturnType<typeof api.tasks>> = [];
   let primitives: Awaited<ReturnType<typeof api.rulePrimitives>> = [];
+  let ontologies: Awaited<ReturnType<typeof api.failureOntologies>> = [];
   try {
-    [workflow, adapters, aiTasks, primitives] = await Promise.all([
+    [workflow, adapters, aiTasks, primitives, ontologies] = await Promise.all([
       api.workflow(id),
       api.adapters().catch(() => []),
       api.tasks("ai").catch(() => []),
       api.rulePrimitives().catch(() => []),
+      api.failureOntologies().catch(() => []),
     ]);
   } catch (e) {
     if (e instanceof Error && /404/.test(e.message)) notFound();
@@ -59,6 +61,7 @@ export default async function WorkflowDetailPage({
         adapters={adapters}
         aiTasks={aiTasks}
         primitives={primitives}
+        ontologies={ontologies}
       />
     </div>
   );

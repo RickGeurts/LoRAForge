@@ -1,6 +1,6 @@
 "use client";
 
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, RefreshCw, Trash2 } from "lucide-react";
 import "@xyflow/react/dist/style.css";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -1665,6 +1665,71 @@ function NodeLabelConfig({
   );
 }
 
+function pinnedTaskVersion(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isInteger(raw)) return raw;
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) return Number(raw.trim());
+  return null;
+}
+
+function TaskVersionPin({
+  task,
+  pinned,
+  onPin,
+}: {
+  task: Task;
+  pinned: number | null;
+  onPin: (version: number | null) => void;
+}) {
+  const latest = task.publishedVersion;
+  const box = "rounded-md border px-2.5 py-2 text-[11px] leading-relaxed";
+  if (latest === null) {
+    return (
+      <p className={`${box} border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200`}>
+        This task has never been published, so the step can run in test runs
+        only.
+      </p>
+    );
+  }
+  if (pinned === null) {
+    return (
+      <div className={`${box} border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 flex flex-wrap items-center gap-2`}>
+        <span>Follows the latest published version (v{latest}).</span>
+        <button
+          type="button"
+          onClick={() => onPin(latest)}
+          className="text-brand-600 dark:text-brand-300 font-medium"
+        >
+          Pin to v{latest}
+        </button>
+      </div>
+    );
+  }
+  if (pinned < latest) {
+    return (
+      <div className={`${box} border-amber-300 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 flex flex-wrap items-center gap-2`}>
+        <span>
+          Uses task v{pinned}. v{latest} is published. A bound adapter must be
+          trained for the version the step uses.
+        </span>
+        <button
+          type="button"
+          onClick={() => onPin(latest)}
+          className="inline-flex items-center gap-1 font-medium text-brand-700 dark:text-brand-300"
+        >
+          <RefreshCw size={12} aria-hidden />
+          Update to v{latest}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <p className={`${box} border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400`}>
+      Pinned to task v{pinned}
+      {pinned === latest ? ", the latest" : ""}.
+    </p>
+  );
+}
+
 function AiTaskBindingConfig({
   node,
   aiTasks,
@@ -1677,12 +1742,14 @@ function AiTaskBindingConfig({
   onConfigChange: (nodeId: string, key: string, value: string | null) => void;
 }) {
   const kind = node.data.nodeType; // "classifier" | "generator"
-  const compatibleTasks = aiTasks.filter((t) => t.kind === kind);
-  const otherTasks = aiTasks.filter((t) => t.kind !== kind);
   const taskId =
     typeof node.data.config.task_id === "string"
       ? (node.data.config.task_id as string)
       : "";
+  // Archived tasks leave the palette, except the one this node already uses.
+  const offered = aiTasks.filter((t) => !t.archivedAt || t.id === taskId);
+  const compatibleTasks = offered.filter((t) => t.kind === kind);
+  const otherTasks = offered.filter((t) => t.kind !== kind);
   const boundTask = aiTasks.find((t) => t.id === taskId) ?? null;
 
   const explicitSlot =
@@ -1707,7 +1774,13 @@ function AiTaskBindingConfig({
       </h3>
       <select
         value={taskId}
-        onChange={(e) => onConfigField(node.id, "task_id", e.target.value || null)}
+        onChange={(e) => {
+          const next = aiTasks.find((t) => t.id === e.target.value) ?? null;
+          onConfigField(node.id, "task_id", next ? next.id : null);
+          // Pin the version the analyst picked; a later publish does not
+          // change this step until someone updates it here.
+          onConfigField(node.id, "task_version", next?.publishedVersion ?? null);
+        }}
         className="block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm"
       >
         <option value="">(no task — pick one)</option>
@@ -1731,9 +1804,16 @@ function AiTaskBindingConfig({
         ) : null}
       </select>
       {boundTask ? (
-        <p className="text-[11px] text-zinc-500 leading-relaxed">
-          {boundTask.description}
-        </p>
+        <>
+          <p className="text-[11px] text-zinc-500 leading-relaxed">
+            {boundTask.description}
+          </p>
+          <TaskVersionPin
+            task={boundTask}
+            pinned={pinnedTaskVersion(node.data.config.task_version)}
+            onPin={(v) => onConfigField(node.id, "task_version", v)}
+          />
+        </>
       ) : (
         <p className="text-[11px] text-amber-700 dark:text-amber-300">
           Pick a Task — the node can&apos;t run without one.

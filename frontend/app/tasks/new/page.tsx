@@ -8,7 +8,7 @@ export default function NewTaskPage() {
     <div className="flex flex-col">
       <PageHeader
         title="New task"
-        description="Define a task that adapters, datasets, and AI nodes can reference by id."
+        description="A new task starts as an unpublished draft. Workflow steps can use it in test runs; publish it as v1 for decision runs, adapters and frozen datasets."
       />
       <div className="px-8 pt-3 pb-2">
         <Link

@@ -37,6 +37,13 @@ LedgerEvent = Literal[
     "dataset.frozen",
     # A dataset's rows from before versions existed, frozen as its v1.
     "dataset.backfilled",
+    # A task version was published; subject hash is its content hash.
+    "task.published",
+    # A task from before versions existed, frozen as its v1.
+    "task.backfilled",
+    # A task was archived or restored; subject hash is its latest version's.
+    "task.archived",
+    "task.restored",
 ]
 
 # Bumped if the way an entry is hashed ever changes, so entries written

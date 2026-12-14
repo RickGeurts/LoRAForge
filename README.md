@@ -60,7 +60,7 @@ App at http://localhost:3000. Pages hit the FastAPI backend at `http://127.0.0.1
 | Integrity ledger, model digests, adapter governance, maker-checker | ✅ real |
 | `/datasets` + dataset viewer (one seeded MREL dataset, 200 rows) | ✅ real |
 | Dataset versions: upload (CSV/JSONL/XLSX/Parquet), recipe (mapping, filters, dedup, sampling, split), frozen versions with hash + ledger, lineage to adapters | ✅ real (backend; UI pending) |
-| `/tasks` registry + CRUD UI | ✅ real |
+| `/tasks` registry, published versions, label table, usage + UI | ✅ real |
 | `/ollama/status`, `/ollama/models` | ✅ real httpx calls, stub fallback when Ollama is down |
 | Workflow execution | ✅ real — AI nodes call Ollama; downstream nodes consume upstream output; decision derived from AI verdict |
 | `/finetune` — real QLoRA fine-tuning with live progress + ETA | ✅ real |

@@ -30,7 +30,7 @@ export default async function DatasetsPage() {
           </div>
         ) : null}
 
-        <DatasetForm tasks={tasks} projectId={active?.id ?? null} />
+        <DatasetForm tasks={tasks.filter((t) => !t.archivedAt)} projectId={active?.id ?? null} />
         <ProjectScopeNote active={active} what="datasets" />
 
         <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm overflow-hidden">

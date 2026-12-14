@@ -35,6 +35,7 @@ from app.models.finetune import (
 )
 from app.models.run import TraceEntry
 from app.models.task import Task
+from app.services.task_contract import clean_labels, match_label
 
 ProgressCallback = Callable[[dict], None]
 
@@ -65,8 +66,29 @@ _MAX_LENGTH_GENERATOR = 4_096
 _GENERATOR_MIN_PAIRS = 5
 _SPLIT_SEED = 42
 
-_POSITIVE_LABEL = "eligible"
-_NEGATIVE_LABEL = "not_eligible"
+# Tasks from before label tables existed were binary eligibility
+# classifiers; scoring falls back to that set only when a task has none.
+_LEGACY_LABELS = ["eligible", "not_eligible"]
+_LEGACY_ALIASES = {"not_eligible": ["not eligible", "not-eligible", "not"]}
+
+
+def _scoring_task(task: Task | None) -> Task:
+    """The label table evaluation scores against: the task's own, or the
+    legacy eligible / not_eligible pair for a task without labels."""
+    if task is not None and task.kind == "classifier" and clean_labels(task.labels):
+        positive = task.positive_label
+        if positive is None and clean_labels(task.labels) == _LEGACY_LABELS:
+            positive = "eligible"  # what scoring always used for this pair
+        return task.model_copy(update={"positive_label": positive})
+    return Task.model_construct(
+        id=task.id if task else "legacy",
+        kind="classifier",
+        labels=list(_LEGACY_LABELS),
+        label_definitions={},
+        label_aliases=dict(_LEGACY_ALIASES),
+        positive_label="eligible",
+        unmatched_answer="unknown",
+    )
 
 
 def _is_classifier_task(task: Task | None) -> bool:
@@ -106,11 +128,11 @@ def _split_pairs(
     if not _is_classifier_task(task):
         return train, val
 
-    val_labels = {_extract_label(p.completion) for p in val}
+    val_labels = {_extract_label(p.completion, task) for p in val}
     if len(val_labels) < 2 and len(pairs) >= 4:
         # Force at least one of each label into the val set.
         for p in train:
-            label = _extract_label(p.completion)
+            label = _extract_label(p.completion, task)
             if label not in val_labels:
                 val.append(p)
                 train.remove(p)
@@ -119,58 +141,48 @@ def _split_pairs(
     return train, val
 
 
-def _extract_label(completion: str) -> str:
-    """Pull the predicted label off a 'label — rationale' completion."""
-    head = completion.split("—", 1)[0].strip().lower()
-    head = head.replace(" ", "_")
-    if head.startswith("not"):
-        return _NEGATIVE_LABEL
-    if head.startswith("eligible"):
-        return _POSITIVE_LABEL
-    return head or _NEGATIVE_LABEL
+def _extract_label(completion: str, task: Task | None = None) -> str:
+    """The gold label of a 'label — rationale' completion."""
+    scoring = _scoring_task(task)
+    matched = match_label(scoring, completion)
+    if matched is not None:
+        return matched
+    return completion.split("—", 1)[0].strip() or "unknown"
 
 
-def _parse_predicted_label(response: str) -> str:
-    """Pull a label from the model's free-form generation."""
-    head = response.strip().lower().replace(" ", "_")
-    if head.startswith("not_eligible") or head.startswith("not-eligible") or head.startswith("not"):
-        return _NEGATIVE_LABEL
-    if head.startswith("eligible"):
-        return _POSITIVE_LABEL
-    # Look further into the response for the first hit.
-    if "not_eligible" in head or "not eligible" in response.lower():
-        return _NEGATIVE_LABEL
-    if "eligible" in head:
-        return _POSITIVE_LABEL
-    return "unknown"
+def _parse_predicted_label(response: str, task: Task | None = None) -> str:
+    """The label a model's free-form answer gives, or 'unknown'."""
+    return match_label(_scoring_task(task), response) or "unknown"
 
 
 def _binary_metrics(
-    predictions: list[str], golds: list[str]
+    predictions: list[str], golds: list[str], task: Task | None = None
 ) -> tuple[float, float]:
-    """Accuracy and F1 (eligible as the positive class)."""
+    """Accuracy, and F1 for the task's positive label (macro F1 over the
+    task's labels when it names none)."""
     if not predictions:
         return 0.0, 0.0
     correct = sum(1 for p, g in zip(predictions, golds) if p == g)
     accuracy = correct / len(predictions)
+    scoring = _scoring_task(task)
+    if scoring.positive_label:
+        return accuracy, _f1_for(scoring.positive_label, predictions, golds)
+    labels = clean_labels(scoring.labels)
+    scores = [_f1_for(label, predictions, golds) for label in labels]
+    return accuracy, (sum(scores) / len(scores) if scores else 0.0)
 
-    tp = sum(
-        1 for p, g in zip(predictions, golds) if p == _POSITIVE_LABEL and g == _POSITIVE_LABEL
-    )
-    fp = sum(
-        1 for p, g in zip(predictions, golds) if p == _POSITIVE_LABEL and g != _POSITIVE_LABEL
-    )
-    fn = sum(
-        1 for p, g in zip(predictions, golds) if p != _POSITIVE_LABEL and g == _POSITIVE_LABEL
-    )
+
+def _f1_for(label: str, predictions: list[str], golds: list[str]) -> float:
+    tp = sum(1 for p, g in zip(predictions, golds) if p == label and g == label)
+    fp = sum(1 for p, g in zip(predictions, golds) if p == label and g != label)
+    fn = sum(1 for p, g in zip(predictions, golds) if p != label and g == label)
     precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
     recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
-    f1 = (
+    return (
         2 * precision * recall / (precision + recall)
         if (precision + recall) > 0
         else 0.0
     )
-    return accuracy, f1
 
 
 def _generator_rouge_metrics(
@@ -356,20 +368,13 @@ def execute_real_finetune(
     if mat.skipped:
         skipped_note = f" Skipped {mat.skipped} row(s): {mat.summary()}."
     if is_classifier:
-        val_label_counts = {
-            _POSITIVE_LABEL: sum(
-                1 for p in val_pairs
-                if _extract_label(p.completion) == _POSITIVE_LABEL
-            ),
-            _NEGATIVE_LABEL: sum(
-                1 for p in val_pairs
-                if _extract_label(p.completion) == _NEGATIVE_LABEL
-            ),
-        }
-        pair_note = (
-            f"val labels = {val_label_counts[_POSITIVE_LABEL]} eligible, "
-            f"{val_label_counts[_NEGATIVE_LABEL]} not_eligible."
-        )
+        val_label_counts: dict[str, int] = {}
+        for p in val_pairs:
+            label = _extract_label(p.completion, task)
+            val_label_counts[label] = val_label_counts.get(label, 0) + 1
+        pair_note = "val labels = " + ", ".join(
+            f"{n} {label}" for label, n in sorted(val_label_counts.items())
+        ) + "."
     else:
         avg_completion_chars = (
             sum(len(p.completion) for p in val_pairs) // max(1, len(val_pairs))
@@ -531,9 +536,9 @@ def execute_real_finetune(
             last_predictions = raw_responses
 
         if is_classifier:
-            preds = [_parse_predicted_label(r) for r in raw_responses]
-            golds = [_extract_label(p.completion) for p in scored]
-            accuracy, f1 = _binary_metrics(preds, golds)
+            preds = [_parse_predicted_label(r, task) for r in raw_responses]
+            golds = [_extract_label(p.completion, task) for p in scored]
+            accuracy, f1 = _binary_metrics(preds, golds, task)
             return accuracy, f1, 0.0
 
         golds = [p.completion for p in scored]

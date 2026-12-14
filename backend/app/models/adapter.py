@@ -40,6 +40,11 @@ class Adapter(BaseModel):
     # trained. A run checks the weights on disk against it and refuses to
     # run an adapter whose files have changed since.
     weights_sha256: str | None = PydanticField(default=None, alias="weightsSha256")
+    # The task version the adapter was trained for (and its content hash).
+    # A workflow step that binds this adapter must use the same version;
+    # None for adapters from before task versions, which are not checked.
+    task_version: int | None = PydanticField(default=None, alias="taskVersion")
+    task_hash: str | None = PydanticField(default=None, alias="taskHash")
     created_at: datetime = PydanticField(alias="createdAt")
 
     model_config = {"populate_by_name": True}
@@ -58,6 +63,8 @@ class AdapterTable(SQLModel, table=True):
     evaluation_metrics: dict | None = Field(default=None, sa_column=Column(JSON))
     weights_path: str | None = None
     weights_sha256: str | None = None
+    task_version: int | None = None
+    task_hash: str | None = None
     created_at: datetime
 
     def to_api(self) -> Adapter:
@@ -77,6 +84,8 @@ class AdapterTable(SQLModel, table=True):
             evaluationMetrics=metrics,
             weightsPath=self.weights_path,
             weightsSha256=self.weights_sha256,
+            taskVersion=self.task_version,
+            taskHash=self.task_hash,
             createdAt=self.created_at,
         )
 
@@ -98,5 +107,7 @@ class AdapterTable(SQLModel, table=True):
             evaluation_metrics=metrics,
             weights_path=adapter.weights_path,
             weights_sha256=adapter.weights_sha256,
+            task_version=adapter.task_version,
+            task_hash=adapter.task_hash,
             created_at=adapter.created_at,
         )

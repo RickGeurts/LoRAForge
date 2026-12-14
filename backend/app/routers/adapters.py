@@ -16,9 +16,11 @@ from sqlmodel import Session, select
 
 from app.db import get_session
 from app.models.adapter import Adapter, AdapterStatus, AdapterTable
+from app.models.dataset_version import DatasetVersionTable
+from app.models.finetune import FineTuneRunTable
 from app.models.ledger import LedgerEntry
 from app.models.run import RunTable
-from app.services import audit, ledger, model_identity
+from app.services import audit, dataset_versions, ledger, model_identity
 
 router = APIRouter(prefix="/adapters", tags=["adapters"])
 
@@ -88,6 +90,50 @@ def adapter_history(
 ) -> list[LedgerEntry]:
     """Every status change of this adapter, from the ledger."""
     return ledger.entries_for(session, adapter_id)
+
+
+def _training_run(session: Session, adapter_id: str) -> FineTuneRunTable | None:
+    return session.exec(
+        select(FineTuneRunTable).where(FineTuneRunTable.produced_adapter_id == adapter_id)
+    ).first()
+
+
+@router.get("/{adapter_id}/lineage")
+def adapter_lineage(adapter_id: str, session: Session = Depends(get_session)) -> dict:
+    """Adapter -> fine-tune run -> dataset version and its hash.
+
+    `known: false` for adapters registered by hand or trained before
+    dataset versions: they carry no machine-checkable lineage.
+    """
+    if session.get(AdapterTable, adapter_id) is None:
+        raise HTTPException(status_code=404, detail="Adapter not found")
+    run = _training_run(session, adapter_id)
+    if run is None or run.dataset_version_id is None:
+        return {
+            "adapterId": adapter_id,
+            "known": False,
+            "fineTuneRunId": run.id if run else None,
+            "datasetId": run.dataset_id if run else None,
+        }
+    version = session.get(DatasetVersionTable, run.dataset_version_id)
+    return {
+        "adapterId": adapter_id,
+        "known": True,
+        "fineTuneRunId": run.id,
+        "datasetId": run.dataset_id,
+        "datasetVersionId": run.dataset_version_id,
+        "datasetVersion": run.dataset_version,
+        "datasetHash": run.dataset_hash,
+        "datasetFrozen": run.dataset_hash is not None,
+        "splitCounts": run.split_counts,
+        # Does the version still hash to what the run recorded?
+        "datasetIntact": (
+            version is not None
+            and run.dataset_hash is not None
+            and version.content_hash == run.dataset_hash
+            and dataset_versions.verify(version)
+        ),
+    }
 
 
 @router.post(
@@ -204,6 +250,21 @@ def change_status(
             raise HTTPException(
                 status_code=422,
                 detail=f"Say what {payload.status!r} rests on (evaluation, review, ticket).",
+            )
+        training = _training_run(session, adapter_id)
+        if (
+            training is not None
+            and training.dataset_version_id is not None
+            and training.dataset_hash is None
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Adapter {adapter_id} was trained on a draft dataset version "
+                    f"(v{training.dataset_version}), which can still change. Freeze "
+                    "the version and train again to get an adapter that can be "
+                    f"{payload.status}."
+                ),
             )
         actual = model_identity.weights_sha256(row.weights_path)
         if actual is None:

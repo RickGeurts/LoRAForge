@@ -289,6 +289,26 @@ def _negative_windows(
     return out
 
 
+def _prompt_inputs(template: str, row: dict[str, Any], text: str) -> _PermissiveInputs:
+    """Values for the task's prompt: the row's own fields, and the text
+    column for every prompt variable the row doesn't have.
+
+    A task's prompt names its input the way the workflow supplies it at
+    run time ({clauses}, {document_text}, ...), while a dataset row names
+    it after its source column (excerpt). Left unfilled, that variable
+    rendered as an empty string and the model was trained on prompts with
+    no input text in them.
+    """
+    from app.services.dataset_recipe import template_fields
+
+    inputs = _PermissiveInputs(row)
+    inputs.setdefault("document", text)
+    for name in template_fields(template):
+        if name not in row:
+            inputs[name] = text
+    return inputs
+
+
 def materialise(
     dataset: Dataset, task: Task | None
 ) -> MaterialisationResult:
@@ -358,8 +378,7 @@ def materialise(
                 skipped_missing += 1
             continue
 
-        format_inputs = _PermissiveInputs(row)
-        format_inputs.setdefault("document", document)
+        format_inputs = _prompt_inputs(task.prompt_template, row, document)
         prompt = task.prompt_template.format_map(format_inputs)
         rationale = ""
         if rationale_col:
@@ -407,7 +426,7 @@ def _explode_document_row(
 
     def _pair(start: int, end: int, completion: str, suffix: str) -> TrainingPair:
         excerpt = document[start:end]
-        format_inputs = _PermissiveInputs({**row, text_col: excerpt})
+        format_inputs = _prompt_inputs(task.prompt_template, {**row, text_col: excerpt}, excerpt)
         format_inputs["document"] = excerpt
         return TrainingPair(
             rowId=f"{row_id}#{suffix}" if row_id else None,
@@ -613,8 +632,13 @@ def execute_finetune(
     hyperparams: FineTuneHyperparams,
     task: Task | None = None,
     started_at: datetime | None = None,
+    splits: dict[str, str] | None = None,
 ) -> tuple[FineTuneRun, Adapter]:
     """Run the mocked fine-tune pipeline. Returns (run, produced_adapter).
+
+    `splits` is the dataset version's row-level split (rowId -> part).
+    Given one, the sizes reported are the version's; test rows are held
+    out of the pairs the run records as trained on.
 
     `task` is the Task this dataset trains for. When provided, the executor
     materialises one (prompt, completion) pair per labelled row using the
@@ -634,7 +658,11 @@ def execute_finetune(
     )
     metrics = _deterministic_metrics(seed, hyperparams.epochs)
 
-    train_size, val_size = _split_sizes(dataset.row_count)
+    if splits is not None:
+        parts = Counter(splits.values())
+        train_size, val_size = parts.get("train", 0), parts.get("validation", 0)
+    else:
+        train_size, val_size = _split_sizes(dataset.row_count)
     label_dist = _label_distribution(dataset.rows)
     label_note = (
         " Labels: " + ", ".join(f"{n} {label}" for label, n in label_dist.most_common())
@@ -644,6 +672,10 @@ def execute_finetune(
     mat = materialise(dataset, task)
     check_materialisation_quality(mat)
     training_pairs = mat.pairs
+    if splits is not None:
+        from app.services.dataset_versions import split_of
+
+        training_pairs = [p for p in training_pairs if split_of(p.row_id, splits) != "test"]
     if training_pairs:
         pair_summary = (
             f"Materialised {len(training_pairs)} pairs from task "

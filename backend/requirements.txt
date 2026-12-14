@@ -4,6 +4,9 @@ pydantic==2.10.4
 sqlmodel==0.0.22
 httpx==0.28.1
 python-multipart==0.0.20
+# Dataset uploads: Excel and Parquet (services/dataset_ingest.py).
+openpyxl==3.1.5
+pyarrow==26.0.1
 
 # Document Handler — parsers for prospectus PDFs and Word documents.
 pypdf==5.5.0

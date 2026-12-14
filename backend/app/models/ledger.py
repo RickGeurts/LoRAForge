@@ -33,6 +33,10 @@ LedgerEvent = Literal[
     "run.backfilled",
     # An adapter's governance status changed (validated, published...).
     "adapter.status",
+    # A dataset version was frozen; subject hash is its content hash.
+    "dataset.frozen",
+    # A dataset's rows from before versions existed, frozen as its v1.
+    "dataset.backfilled",
 ]
 
 # Bumped if the way an entry is hashed ever changes, so entries written

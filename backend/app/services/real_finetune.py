@@ -241,6 +241,7 @@ def execute_real_finetune(
     task: Task | None = None,
     started_at: datetime | None = None,
     on_progress: ProgressCallback | None = None,
+    splits: dict[str, str] | None = None,
 ) -> tuple[FineTuneRun, Adapter]:
     started = started_at or datetime.now(timezone.utc)
 
@@ -267,7 +268,24 @@ def execute_real_finetune(
             "rows to the dataset) and re-publish."
         )
 
-    train_pairs, val_pairs = _split_pairs(pairs, task)
+    test_pairs: list[TrainingPair] = []
+    if splits is not None:
+        # The dataset version fixed the split per row, before any document
+        # was cut into windows, so every window of a document sits on the
+        # same side. Test rows are held back and scored once at the end.
+        from app.services.dataset_versions import split_of
+
+        train_pairs, val_pairs = [], []
+        for p in pairs:
+            part = split_of(p.row_id, splits)
+            if part == "test":
+                test_pairs.append(p)
+            elif part == "validation":
+                val_pairs.append(p)
+            else:
+                train_pairs.append(p)
+    else:
+        train_pairs, val_pairs = _split_pairs(pairs, task)
     if not val_pairs:
         raise ValueError(
             "Dataset too small to split off a validation set. Add more rows."
@@ -364,7 +382,10 @@ def execute_real_finetune(
         "stage_pairs",
         "Materialise prompts",
         f"Built {len(pairs)} pairs; train/val split {len(train_pairs)}/"
-        f"{len(val_pairs)}; {pair_note}" + skipped_note,
+        f"{len(val_pairs)}"
+        + (f" (+{len(test_pairs)} held-back test)" if test_pairs else "")
+        + (" from the dataset version's split" if splits is not None else "")
+        + f"; {pair_note}" + skipped_note,
     )
 
     tokenizer = AutoTokenizer.from_pretrained(base_model)
@@ -472,7 +493,7 @@ def execute_real_finetune(
     # interpretable on its own.
     last_predictions: list[str] = []
 
-    def _evaluate_on_val() -> tuple[float, float, float]:
+    def _evaluate_on_val(eval_pairs: list[TrainingPair] | None = None) -> tuple[float, float, float]:
         """Run greedy generation against the val pairs and compute metrics.
 
         Classifier tasks: parse the predicted label, return binary
@@ -483,9 +504,10 @@ def execute_real_finetune(
         alongside via the callback.
         """
         nonlocal last_predictions
+        scored = val_pairs if eval_pairs is None else eval_pairs
         model.eval()
         raw_responses: list[str] = []
-        for pair in val_pairs:
+        for pair in scored:
             messages = [
                 {"role": "user", "content": pair.prompt},
             ]
@@ -505,15 +527,16 @@ def execute_real_finetune(
             response = tokenizer.decode(new_tokens, skip_special_tokens=True)
             raw_responses.append(response)
         model.train()
-        last_predictions = raw_responses
+        if eval_pairs is None:
+            last_predictions = raw_responses
 
         if is_classifier:
             preds = [_parse_predicted_label(r) for r in raw_responses]
-            golds = [_extract_label(p.completion) for p in val_pairs]
+            golds = [_extract_label(p.completion) for p in scored]
             accuracy, f1 = _binary_metrics(preds, golds)
             return accuracy, f1, 0.0
 
-        golds = [p.completion for p in val_pairs]
+        golds = [p.completion for p in scored]
         _, recall, f1 = _generator_rouge_metrics(raw_responses, golds)
         return recall, f1, 0.0
 
@@ -646,6 +669,18 @@ def execute_real_finetune(
         f"Final training loss: {final_loss:.4f}. Wall-clock: {train_seconds:.1f}s.",
     )
 
+    test_accuracy: float | None = None
+    test_f1: float | None = None
+    if test_pairs:
+        test_accuracy, test_f1, _ = _evaluate_on_val(test_pairs)
+        _emit(
+            "stage_test",
+            "Test set",
+            f"Scored once on {len(test_pairs)} held-back test example(s): "
+            f"{'accuracy' if is_classifier else 'ROUGE-L recall'} {test_accuracy:.3f}, "
+            f"f1 {test_f1:.3f}.",
+        )
+
     final_step = history[-1] if history else None
     final_accuracy = final_step.accuracy if final_step else 0.0
     final_f1 = final_step.f1 if final_step else 0.0
@@ -682,6 +717,9 @@ def execute_real_finetune(
         accuracy=round(final_accuracy, 4),
         f1=round(final_f1, 4),
         evalLoss=round(final_loss, 4),
+        testAccuracy=round(test_accuracy, 4) if test_accuracy is not None else None,
+        testF1=round(test_f1, 4) if test_f1 is not None else None,
+        testSize=len(test_pairs) or None,
         notes=notes,
         history=history,
     )
@@ -710,7 +748,13 @@ def execute_real_finetune(
             f1=round(final_f1, 4),
             notes=(
                 f"Held-out val accuracy {final_accuracy:.3f}, f1 {final_f1:.3f}; "
-                f"final training loss {final_loss:.4f}."
+                + (
+                    f"held-back test ({len(test_pairs)}) {test_accuracy:.3f} / "
+                    f"f1 {test_f1:.3f}; "
+                    if test_accuracy is not None and test_f1 is not None
+                    else ""
+                )
+                + f"final training loss {final_loss:.4f}."
             ),
         ),
         weightsPath=relative_weights,

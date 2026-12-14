@@ -47,6 +47,11 @@ class FineTuneMetrics(BaseModel):
     accuracy: float | None = None
     f1: float | None = None
     eval_loss: float | None = PydanticField(default=None, alias="evalLoss")
+    # Scored once, after training, on the dataset version's held-back
+    # test rows. None when the version has no test set.
+    test_accuracy: float | None = PydanticField(default=None, alias="testAccuracy")
+    test_f1: float | None = PydanticField(default=None, alias="testF1")
+    test_size: int | None = PydanticField(default=None, alias="testSize")
     notes: str | None = None
     history: list[FineTuneStep] = PydanticField(default_factory=list)
 
@@ -56,6 +61,14 @@ class FineTuneMetrics(BaseModel):
 class FineTuneRun(BaseModel):
     id: str
     dataset_id: str = PydanticField(alias="datasetId")
+    # Which dataset version trained the adapter, and its content hash.
+    # The hash is None when a draft was used: such an adapter is for
+    # testing and can't be validated. All three are None for runs from
+    # before dataset versions.
+    dataset_version_id: str | None = PydanticField(default=None, alias="datasetVersionId")
+    dataset_version: int | None = PydanticField(default=None, alias="datasetVersion")
+    dataset_hash: str | None = PydanticField(default=None, alias="datasetHash")
+    split_counts: dict[str, int] | None = PydanticField(default=None, alias="splitCounts")
     base_model: str = PydanticField(alias="baseModel")
     adapter_name: str = PydanticField(alias="adapterName")
     task_type: str = PydanticField(alias="taskType")
@@ -82,6 +95,9 @@ class FineTuneRun(BaseModel):
 
 class FineTuneRunCreate(BaseModel):
     dataset_id: str = PydanticField(alias="datasetId")
+    # A specific version; default: the latest frozen one, else the latest
+    # draft (test adapters only).
+    dataset_version_id: str | None = PydanticField(default=None, alias="datasetVersionId")
     base_model: str = PydanticField(alias="baseModel")
     adapter_name: str = PydanticField(alias="adapterName")
     hyperparams: FineTuneHyperparams = PydanticField(default_factory=FineTuneHyperparams)
@@ -94,6 +110,10 @@ class FineTuneRunTable(SQLModel, table=True):
 
     id: str = Field(primary_key=True)
     dataset_id: str = Field(foreign_key="dataset.id")
+    dataset_version_id: str | None = Field(default=None, index=True)
+    dataset_version: int | None = None
+    dataset_hash: str | None = None
+    split_counts: dict | None = Field(default=None, sa_column=Column(JSON))
     base_model: str
     adapter_name: str
     task_type: str
@@ -118,6 +138,10 @@ class FineTuneRunTable(SQLModel, table=True):
         return FineTuneRun(
             id=self.id,
             datasetId=self.dataset_id,
+            datasetVersionId=self.dataset_version_id,
+            datasetVersion=self.dataset_version,
+            datasetHash=self.dataset_hash,
+            splitCounts=self.split_counts,
             baseModel=self.base_model,
             adapterName=self.adapter_name,
             taskType=self.task_type,
@@ -146,6 +170,10 @@ class FineTuneRunTable(SQLModel, table=True):
         return cls(
             id=run.id,
             dataset_id=run.dataset_id,
+            dataset_version_id=run.dataset_version_id,
+            dataset_version=run.dataset_version,
+            dataset_hash=run.dataset_hash,
+            split_counts=run.split_counts,
             base_model=run.base_model,
             adapter_name=run.adapter_name,
             task_type=run.task_type,

@@ -1,60 +1,49 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { Monitor, Moon, Sun } from "lucide-react";
-import {
-  readThemeChoice,
-  setThemeChoice,
-  subscribeTheme,
-  type ThemeChoice,
-} from "@/lib/theme";
-
-const OPTIONS: { value: ThemeChoice; label: string; icon: typeof Sun }[] = [
-  { value: "light", label: "Light", icon: Sun },
-  { value: "system", label: "System", icon: Monitor },
-  { value: "dark", label: "Dark", icon: Moon },
-];
+import { Moon, Sun } from "lucide-react";
+import { readTheme, setTheme, subscribeTheme, type Theme } from "@/lib/theme";
 
 /**
- * Light / system / dark switch, pinned to the top right of every page. The
- * choice is remembered on this browser; "system" (the default) follows the
- * operating system.
+ * Light / dark switch, pinned to the top right of every page. Light is the
+ * default; the choice is remembered on this browser.
  */
 export function ThemeSwitch() {
-  const choice = useSyncExternalStore(
+  const theme = useSyncExternalStore(
     subscribeTheme,
-    readThemeChoice,
-    () => "system" as ThemeChoice,
+    readTheme,
+    () => "light" as Theme,
   );
+  const dark = theme === "dark";
 
   return (
-    <div
-      role="radiogroup"
-      aria-label="Colour theme"
-      className="fixed top-4 right-6 z-50 flex items-center gap-0.5 rounded-full border border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/90 p-1 shadow-sm backdrop-blur"
+    <button
+      type="button"
+      role="switch"
+      aria-checked={dark}
+      aria-label="Dark mode"
+      title={dark ? "Switch to light mode" : "Switch to dark mode"}
+      onClick={() => setTheme(dark ? "light" : "dark")}
+      className="fixed top-4 right-6 z-50 flex items-center gap-1 rounded-full border border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/90 p-1 shadow-sm backdrop-blur"
     >
-      {OPTIONS.map(({ value, label, icon: Icon }) => {
-        const active = choice === value;
-        return (
-          <button
-            key={value}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            aria-label={label}
-            title={label === "System" ? "Follow system setting" : `${label} mode`}
-            onClick={() => setThemeChoice(value)}
-            className={[
-              "grid place-items-center h-7 w-7 rounded-full transition-colors",
-              active
-                ? "bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950"
-                : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-50 hover:bg-zinc-100 dark:hover:bg-zinc-900",
-            ].join(" ")}
-          >
-            <Icon size={15} aria-hidden />
-          </button>
-        );
-      })}
-    </div>
+      <span
+        className={[
+          "grid place-items-center h-7 w-7 rounded-full transition-colors",
+          dark
+            ? "text-zinc-400"
+            : "bg-brand-600 text-white",
+        ].join(" ")}
+      >
+        <Sun size={15} aria-hidden />
+      </span>
+      <span
+        className={[
+          "grid place-items-center h-7 w-7 rounded-full transition-colors",
+          dark ? "bg-brand-300 text-zinc-950" : "text-zinc-500",
+        ].join(" ")}
+      >
+        <Moon size={15} aria-hidden />
+      </span>
+    </button>
   );
 }

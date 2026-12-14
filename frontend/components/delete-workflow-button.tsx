@@ -1,5 +1,6 @@
 "use client";
 
+import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
@@ -49,8 +50,9 @@ export function DeleteWorkflowButton({
       type="button"
       onClick={onClick}
       disabled={submitting}
-      className={`${styles} disabled:opacity-50 transition-colors`}
+      className={`${styles} inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors`}
     >
+      <Trash2 size={14} aria-hidden />
       {submitting ? "Deleting…" : variant === "danger" ? "Delete workflow" : "Delete"}
     </button>
   );

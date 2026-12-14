@@ -1,5 +1,6 @@
 "use client";
 
+import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
@@ -126,8 +127,9 @@ export function DeleteProjectButton({ id, name }: { id: string; name: string }) 
             type="button"
             onClick={remove}
             disabled={busy}
-            className="px-2 py-1 rounded-md bg-red-600 text-white hover:opacity-90 disabled:opacity-50"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-red-600 text-white hover:opacity-90 disabled:opacity-50"
           >
+            <Trash2 size={13} aria-hidden />
             Delete
           </button>
           <button
@@ -142,8 +144,9 @@ export function DeleteProjectButton({ id, name }: { id: string; name: string }) 
         <button
           type="button"
           onClick={() => setConfirming(true)}
-          className="text-sm text-zinc-500 hover:text-red-700 dark:hover:text-red-300"
+          className="inline-flex items-center gap-1.5 text-sm text-zinc-500 hover:text-red-700 dark:hover:text-red-300"
         >
+          <Trash2 size={14} aria-hidden />
           Delete project
         </button>
       )}

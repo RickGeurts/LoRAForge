@@ -1,5 +1,6 @@
 "use client";
 
+import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
@@ -56,9 +57,10 @@ export function DeleteRowButton({
       disabled={submitting}
       className={
         className ??
-        "text-xs px-2 py-1 rounded-md text-zinc-500 hover:text-red-700 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 transition-colors"
+        "inline-flex items-center gap-1 text-xs px-2 py-1 rounded-md text-zinc-500 hover:text-red-700 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 transition-colors"
       }
     >
+      <Trash2 size={12} aria-hidden />
       {submitting ? "Deleting…" : "Delete"}
     </button>
   );

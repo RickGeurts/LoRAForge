@@ -69,6 +69,17 @@ def get_status() -> dict[str, Any]:
         }
 
 
+def get_version() -> str | None:
+    """Ollama server version, or None when unreachable."""
+    try:
+        with httpx.Client(timeout=_FAST_TIMEOUT) as client:
+            resp = client.get(f"{OLLAMA_BASE_URL}/api/version")
+            resp.raise_for_status()
+            return resp.json().get("version")
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
 def list_models() -> list[dict[str, Any]]:
     """Return installed Ollama models. Falls back to a stub list on error."""
     try:
@@ -87,6 +98,9 @@ def list_models() -> list[dict[str, Any]]:
                 "name": model.get("name") or "",
                 "size": _format_size(model.get("size")),
                 "family": details.get("family") or "unknown",
+                # Content identity of the weights behind the tag. A tag
+                # can be re-pulled; the digest says which weights ran.
+                "digest": model.get("digest"),
             }
         )
     return out or _stub_models()

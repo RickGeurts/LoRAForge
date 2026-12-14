@@ -84,8 +84,11 @@ def captured_prompts(monkeypatch) -> list[str]:
     monkeypatch.setattr(ollama_client, "generate", fake_generate)
     monkeypatch.setattr(ollama_client, "get_status", lambda: {"reachable": True})
     monkeypatch.setattr(
-        ollama_client, "list_models", lambda: [{"name": "test-model:8b"}]
+        ollama_client,
+        "list_models",
+        lambda: [{"name": "test-model:8b", "digest": "sha256:feedface"}],
     )
+    monkeypatch.setattr(ollama_client, "get_version", lambda: "0.9.9")
     monkeypatch.setattr(ollama_client, "OLLAMA_DEFAULT_MODEL", "test-model:8b")
     return seen
 
@@ -194,8 +197,11 @@ def test_a_step_where_every_chunk_failed_is_not_a_finding(monkeypatch) -> None:
     """An outage must not read as "nothing found"."""
     monkeypatch.setattr(ollama_client, "get_status", lambda: {"reachable": True})
     monkeypatch.setattr(
-        ollama_client, "list_models", lambda: [{"name": "test-model:8b"}]
+        ollama_client,
+        "list_models",
+        lambda: [{"name": "test-model:8b", "digest": "sha256:feedface"}],
     )
+    monkeypatch.setattr(ollama_client, "get_version", lambda: "0.9.9")
     monkeypatch.setattr(
         ollama_client,
         "generate",
@@ -226,46 +232,172 @@ def test_a_node_with_no_template_does_not_pretend_to_have_run(
     assert captured_prompts == []
 
 
-def test_a_broken_adapter_binding_is_recorded_as_such(captured_prompts) -> None:
-    """A step that cannot name the weights it used is not auditable."""
-    node = _ai_node()
-    node.adapter_id = "adp_deleted"
-    workflow = _workflow([node], [])
+def test_the_model_that_answered_is_pinned_by_digest(captured_prompts) -> None:
+    """A tag can be re-pulled with other weights; the digest can't."""
+    workflow = _workflow([_ai_node()], [])
     result = executor.execute_workflow(
         workflow,
-        {},
+        {"clauses": "x"},
         started_at=NOW,
         tasks={"t_demo": _task("Classify: {clauses}")},
-        adapters={},
     )
-    entry = result.trace[0]
-    assert entry.status == "warn"
-    assert entry.evidence["brokenAdapterBinding"] == "adp_deleted"
+    identity = result.trace[0].evidence["modelIdentity"]
+    assert identity == {
+        "runtime": "ollama",
+        "runtimeVersion": "0.9.9",
+        "model": "test-model:8b",
+        "digest": "sha256:feedface",
+    }
 
 
-def test_a_bound_adapter_is_cited_on_the_step(captured_prompts) -> None:
-    node = _ai_node()
-    node.adapter_id = "adp_mrel"
-    workflow = _workflow([node], [])
-    adapter = Adapter(
+def _adapter(status: str = "published", **extra) -> Adapter:
+    return Adapter(
         id="adp_mrel",
         name="MREL classifier",
-        baseModel="test-model:8b",
+        baseModel="Qwen/Qwen2.5-0.5B",
         taskType="t_demo",
         version="2.3.0",
-        status="published",
+        status=status,
         createdAt=NOW,
+        **extra,
     )
-    result = executor.execute_workflow(
+
+
+def _run_bound(adapter: Adapter | None, purpose: str = "decision"):
+    node = _ai_node()
+    node.adapter_id = "adp_mrel" if adapter is None else adapter.id
+    downstream = WorkflowNode(
+        id="v1", type="validator", group="rules", label="Validator"
+    )
+    workflow = _workflow(
+        [node, downstream], [WorkflowEdge(id="e1", source="ai1", target="v1")]
+    )
+    return executor.execute_workflow(
         workflow,
-        {},
+        {"clauses": "x"},
         started_at=NOW,
         tasks={"t_demo": _task("Classify: {clauses}")},
-        adapters={"adp_mrel": adapter},
+        adapters={} if adapter is None else {adapter.id: adapter},
+        purpose=purpose,
     )
+
+
+def _weights(tmp_path, content: bytes = b"lora") -> str:
+    d = tmp_path / "adp_mrel"
+    d.mkdir()
+    (d / "adapter_config.json").write_text("{}")
+    (d / "adapter_model.safetensors").write_bytes(content)
+    return str(d)
+
+
+def _assert_blocked(result, captured_prompts, fragment: str) -> None:
+    """The run stops at the step; nothing answers in the adapter's place."""
+    assert result.status == "failed"
+    assert result.output is None
+    assert [e.node_id for e in result.trace] == ["ai1"]
+    entry = result.trace[0]
+    assert entry.status == "error"
+    assert fragment in entry.evidence["blocked"]
+    assert entry.evidence["notExecutedNodeIds"] == ["v1"]
+    assert captured_prompts == []
+
+
+def test_a_broken_adapter_binding_stops_the_run(captured_prompts) -> None:
+    """A step that cannot name the weights it used is not auditable."""
+    result = _run_bound(None)
+    _assert_blocked(result, captured_prompts, "no longer in the registry")
+    assert result.trace[0].evidence["brokenAdapterBinding"] == "adp_mrel"
+
+
+def test_an_adapter_without_weights_does_not_fall_back_to_the_base_model(
+    captured_prompts,
+) -> None:
+    """The old behaviour: run the base model and cite the adapter anyway."""
+    result = _run_bound(_adapter())
+    _assert_blocked(result, captured_prompts, "no trained weights")
+
+
+@pytest.mark.parametrize("status", ["draft", "trained", "deprecated"])
+def test_a_decision_run_only_uses_validated_or_published_adapters(
+    captured_prompts, tmp_path, status
+) -> None:
+    result = _run_bound(_adapter(status, weightsPath=_weights(tmp_path)))
+    _assert_blocked(result, captured_prompts, "may not run")
+
+
+def test_a_deprecated_adapter_does_not_run_even_in_a_test_run(
+    captured_prompts, tmp_path
+) -> None:
+    result = _run_bound(
+        _adapter("deprecated", weightsPath=_weights(tmp_path)), purpose="test"
+    )
+    _assert_blocked(result, captured_prompts, "deprecated")
+
+
+def test_weights_changed_since_training_stop_the_run(
+    captured_prompts, tmp_path
+) -> None:
+    path = _weights(tmp_path, b"retrained")
+    registered = audit.sha256_text("something else")
+    result = _run_bound(_adapter(weightsPath=path, weightsSha256=registered))
+    _assert_blocked(result, captured_prompts, "no longer match")
+
+
+def _fake_hf(monkeypatch, *, error: str | None = None) -> None:
+    from app.services import hf_inference
+
+    def fake(**kwargs):
+        return hf_inference.HfInferenceResult(
+            response="" if error else "Eligible.",
+            model="Qwen/Qwen2.5-0.5B+adp_mrel",
+            total_tokens=12,
+            latency_ms=5,
+            error=error,
+            base_revision="abc123",
+        )
+
+    monkeypatch.setattr(hf_inference, "generate", fake)
+
+
+def test_a_bound_adapter_runs_on_its_own_pinned_weights(
+    captured_prompts, tmp_path, monkeypatch
+) -> None:
+    from app.services import model_identity
+
+    _fake_hf(monkeypatch)
+    path = _weights(tmp_path)
+    pinned = model_identity.weights_sha256(path)
+    result = _run_bound(_adapter(weightsPath=path, weightsSha256=pinned))
+    assert result.status != "failed"
+    assert [e.node_id for e in result.trace] == ["ai1", "v1"]
     entry = result.trace[0]
     assert entry.adapter_id == "adp_mrel"
     assert entry.adapter_version == "2.3.0"
+    identity = entry.evidence["modelIdentity"]
+    assert identity["weightsSha256"] == pinned
+    assert identity["baseModelRevision"] == "abc123"
+    assert "transformers" in identity["libraries"]
+    # Ollama never answered for the adapter.
+    assert captured_prompts == []
+
+
+def test_a_test_run_may_try_a_trained_adapter(
+    captured_prompts, tmp_path, monkeypatch
+) -> None:
+    _fake_hf(monkeypatch)
+    result = _run_bound(
+        _adapter("trained", weightsPath=_weights(tmp_path)), purpose="test"
+    )
+    assert result.status != "failed"
+    assert result.trace[0].status == "ok"
+
+
+def test_local_lora_failure_stops_the_run(
+    captured_prompts, tmp_path, monkeypatch
+) -> None:
+    _fake_hf(monkeypatch, error="CUDA out of memory")
+    result = _run_bound(_adapter(weightsPath=_weights(tmp_path)))
+    _assert_blocked(result, captured_prompts, "CUDA out of memory")
 
 
 # --------------------------------------------------------------------
@@ -490,6 +622,6 @@ def test_a_broken_binding_is_reported_once(captured_prompts) -> None:
         adapters={},
     )
     entry = result.trace[0]
-    assert entry.summary.count("binding broken") == 1
-    assert entry.status == "warn"
+    assert entry.summary.count("no longer in the registry") == 1
+    assert entry.status == "error"
     assert entry.evidence["brokenAdapterBinding"] == "adp_deleted"

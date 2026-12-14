@@ -36,6 +36,9 @@ class HfInferenceResult:
     total_tokens: int | None
     latency_ms: int | None
     error: str | None = None
+    # Hub commit of the base model that was loaded, when transformers
+    # reports one. Names alone don't pin weights; this does.
+    base_revision: str | None = None
 
 
 _loaded: dict[tuple[str, str], tuple[Any, Any]] = {}
@@ -127,11 +130,14 @@ def generate(
     new_tokens = output[0, prompt_len:]
     response = tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
 
+    base_config = getattr(getattr(model, "base_model", model), "config", None)
     return HfInferenceResult(
         response=response,
         model=f"{base_model}+{abs_path.name}",
         total_tokens=int(output.shape[-1]),
         latency_ms=elapsed_ms,
+        base_revision=getattr(base_config, "_commit_hash", None)
+        or getattr(getattr(model, "config", None), "_commit_hash", None),
     )
 
 

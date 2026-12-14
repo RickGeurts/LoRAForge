@@ -36,6 +36,10 @@ class Adapter(BaseModel):
         default=None, alias="evaluationMetrics"
     )
     weights_path: str | None = PydanticField(default=None, alias="weightsPath")
+    # sha256 over the weights directory, fixed when the adapter was
+    # trained. A run checks the weights on disk against it and refuses to
+    # run an adapter whose files have changed since.
+    weights_sha256: str | None = PydanticField(default=None, alias="weightsSha256")
     created_at: datetime = PydanticField(alias="createdAt")
 
     model_config = {"populate_by_name": True}
@@ -53,6 +57,7 @@ class AdapterTable(SQLModel, table=True):
     training_data_summary: str | None = None
     evaluation_metrics: dict | None = Field(default=None, sa_column=Column(JSON))
     weights_path: str | None = None
+    weights_sha256: str | None = None
     created_at: datetime
 
     def to_api(self) -> Adapter:
@@ -71,6 +76,7 @@ class AdapterTable(SQLModel, table=True):
             trainingDataSummary=self.training_data_summary,
             evaluationMetrics=metrics,
             weightsPath=self.weights_path,
+            weightsSha256=self.weights_sha256,
             createdAt=self.created_at,
         )
 
@@ -91,5 +97,6 @@ class AdapterTable(SQLModel, table=True):
             training_data_summary=adapter.training_data_summary,
             evaluation_metrics=metrics,
             weights_path=adapter.weights_path,
+            weights_sha256=adapter.weights_sha256,
             created_at=adapter.created_at,
         )

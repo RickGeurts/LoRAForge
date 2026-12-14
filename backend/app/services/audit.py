@@ -29,7 +29,7 @@ from app.models.workflow import Workflow
 
 # Bumped when the shape of the exported package changes, so a record
 # exported today is still interpretable against a future reader.
-AUDIT_SCHEMA_VERSION = "1.1"
+AUDIT_SCHEMA_VERSION = "1.2"
 
 
 def canonical_json(payload: Any) -> str:
@@ -112,6 +112,12 @@ def _run_core(run: Run) -> dict[str, Any]:
     # projects existed hash exactly as they did.
     if run.project_id is not None:
         core["projectId"] = run.project_id
+    # Same rule for maker-checker and run purpose: omitted when absent or
+    # at the default, so earlier records keep their hashes.
+    if run.initiator is not None:
+        core["initiator"] = run.initiator
+    if run.purpose != "decision":
+        core["purpose"] = run.purpose
     return core
 
 
@@ -183,11 +189,44 @@ def _reliability(run: Run) -> dict[str, Any]:
         )
     if run.status == "awaiting_review":
         reasons.append("The run is parked at human review and has no decision.")
+    blocked = [e for e in run.trace if (e.evidence or {}).get("blocked")]
+    if blocked:
+        reasons.append(
+            f"The run stopped at step {blocked[-1].label!r}: "
+            f"{blocked[-1].evidence['blocked']}"  # type: ignore[index]
+        )
+    if run.purpose == "test":
+        reasons.append(
+            "This was a test run. It may use adapters nobody has validated "
+            "and is not a decision record."
+        )
+    if run.voided_at is not None:
+        reasons.append(
+            f"The run was voided by {run.voided_by}: {run.void_reason}"
+        )
     if run.review is None and any(
         e.node_type == "human_review" for e in run.trace
     ):
         reasons.append("A human review step was reached but not signed off.")
+    four_eyes: dict[str, Any] = {
+        "initiator": run.initiator,
+        "reviewer": run.review.reviewer if run.review else None,
+    }
+    if run.review is None:
+        four_eyes["shown"] = None
+        four_eyes["note"] = "No review has been signed."
+    elif run.initiator is None:
+        four_eyes["shown"] = False
+        four_eyes["note"] = (
+            "The run predates recording who started it, so it cannot be "
+            "shown that the reviewer was a different person."
+        )
+        reasons.append(four_eyes["note"])
+    else:
+        four_eyes["shown"] = True
+        four_eyes["note"] = "Started and signed off by different people."
     return {
+        "fourEyes": four_eyes,
         "modelBackedSteps": len(model_steps),
         "syntheticSteps": len(synthetic),
         "syntheticNodeIds": [e.node_id for e in synthetic],
@@ -281,6 +320,17 @@ def build_package(
             "inputs": run.inputs,
             # Frozen at run time; null for runs recorded before projects.
             "projectId": run.project_id,
+            "initiator": run.initiator,
+            "purpose": run.purpose,
+            "voided": (
+                {
+                    "at": iso_utc(run.voided_at),
+                    "by": run.voided_by,
+                    "reason": run.void_reason,
+                }
+                if run.voided_at is not None
+                else None
+            ),
         },
         "integrity": verify(run),
         "reliability": _reliability(run),
@@ -370,6 +420,15 @@ def render_markdown(package: dict[str, Any]) -> str:
     )
     if run.get("projectId"):
         lines.append(f"- **Project**: `{run['projectId']}`")
+    if run.get("initiator"):
+        lines.append(f"- **Started by**: {run['initiator']}")
+    if run.get("purpose") == "test":
+        lines.append("- **Purpose**: test run (not a decision record)")
+    if run.get("voided"):
+        v = run["voided"]
+        lines.append(
+            f"- **VOIDED** {_fmt_ts(v['at'])} by {v['by']}: {v['reason']}"
+        )
     lines.append(f"- **Exported**: {_fmt_ts(package['exportedAt'])}")
     lines.append("")
 
@@ -383,6 +442,29 @@ def render_markdown(package: dict[str, Any]) -> str:
     lines.append(f"- Stored hash: `{integrity['storedHash'] or '—'}`")
     lines.append(f"- Recomputed: `{integrity['computedHash']}`")
     lines.append("")
+    led = integrity.get("ledger")
+    if led:
+        lines.append("### Ledger")
+        lines.append("")
+        lines.append(led["note"])
+        lines.append("")
+        for e in led["entries"]:
+            lines.append(
+                f"- #{e['seq']} {e['event']} by {e['actor']}, "
+                f"{_fmt_ts(e['at'])}: `{short(e['subjectHash'])}`"
+                + (f" ({e['note']})" if e.get("note") else "")
+            )
+        chain = led["chain"]
+        lines.append(
+            f"- Chain: {'intact' if chain['verified'] else 'BROKEN'}, "
+            f"{chain['entries']} entries. {chain['note']}"
+        )
+        head = led["head"]
+        lines.append(
+            f"- Chain head at export: #{head['seq']} `{head['entryHash']}`. "
+            "File this value outside LoRA Forge to anchor this export."
+        )
+        lines.append("")
 
     lines.append("## Reliability")
     lines.append("")

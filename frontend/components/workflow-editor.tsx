@@ -38,6 +38,7 @@ import {
   type Workflow as ApiWorkflow,
 } from "@/lib/api";
 import { TaskChip } from "@/components/task-chip";
+import { useActingAs } from "@/lib/acting-as";
 
 type PaletteItem = { group: NodeGroup; type: string; label: string };
 
@@ -360,6 +361,10 @@ function EditorInner({
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(initial.edges);
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
+  const [actingAs, setActingAs] = useActingAs();
+  // A test run may try adapters nobody has validated yet; its record
+  // says it is not a decision.
+  const [testRun, setTestRun] = useState(false);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const { screenToFlowPosition } = useReactFlow();
@@ -439,6 +444,14 @@ function EditorInner({
       setMessage({ tone: "err", text: err });
       return;
     }
+    const initiator = actingAs.trim();
+    if (!initiator) {
+      setMessage({
+        tone: "err",
+        text: "Enter your name before running: the run is recorded against it, and someone else must review it.",
+      });
+      return;
+    }
     setRunning(true);
     setMessage(null);
     try {
@@ -448,6 +461,8 @@ function EditorInner({
       const run = await api.createRun({
         workflowId: workflow.id,
         inputs: {},
+        initiator,
+        purpose: testRun ? "test" : "decision",
       });
       router.push(`/runs/${run.id}`);
     } catch (e) {
@@ -457,7 +472,7 @@ function EditorInner({
       });
       setRunning(false);
     }
-  }, [workflow, nodes, edges, router]);
+  }, [workflow, nodes, edges, router, actingAs, testRun]);
 
   const onNodeDoubleClick = useCallback(
     (_: React.MouseEvent, node: Node) => setEditingNodeId(node.id),
@@ -606,6 +621,25 @@ function EditorInner({
           >
             {saving ? "Saving…" : "Save"}
           </button>
+          <input
+            value={actingAs}
+            onChange={(e) => setActingAs(e.target.value)}
+            placeholder="Your name"
+            aria-label="Your name, recorded as who started the run"
+            title="Recorded as who started the run. A different person must review it."
+            className="w-32 text-sm px-2 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-50"
+          />
+          <label
+            className="flex items-center gap-1 text-xs text-zinc-600 dark:text-zinc-400"
+            title="A test run may use trained adapters nobody has validated. Its record says it is not a decision."
+          >
+            <input
+              type="checkbox"
+              checked={testRun}
+              onChange={(e) => setTestRun(e.target.checked)}
+            />
+            Test run
+          </label>
           <button
             type="button"
             onClick={onRun}

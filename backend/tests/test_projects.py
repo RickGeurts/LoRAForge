@@ -129,7 +129,7 @@ def test_a_run_freezes_its_project_into_the_record(client: TestClient) -> None:
     b = _project(client, "Run probe B")
     wf = _blank(client, a)
     client.put(f"/workflows/{wf['id']}", json=_with_node(wf, None))
-    run = client.post("/runs", json={"workflowId": wf["id"], "inputs": {}}).json()
+    run = client.post("/runs", json={"workflowId": wf["id"], "inputs": {}, "initiator": "maker"}).json()
     assert run["projectId"] == a
 
     client.post("/projects/move", json={"kind": "workflow", "id": wf["id"], "projectId": b})

@@ -83,7 +83,10 @@ def mrel_eligibility(
             _ai_node(
                 "n3", "classifier", "MREL Classifier", 480, 80,
                 task_id="mrel_classifier",
-                adapter_id="adp_mrel_v1",
+                # Unbound: the seeded MREL adapter is a draft with no
+                # weights, and an adapter-bound step fails closed unless
+                # its adapter is validated and its weights are on disk.
+                # Bind a trained, validated adapter here once you have one.
                 output_slot="mrel_decision",
             ),
             _node("n4", "validator", "rules", "Validator", 700, 80),

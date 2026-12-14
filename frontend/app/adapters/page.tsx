@@ -94,11 +94,15 @@ export default async function AdaptersPage() {
                       {formatDate(a.createdAt)}
                     </td>
                     <td className="px-4 py-2.5 text-right">
-                      <DeleteRowButton
-                        kind="adapter"
-                        id={a.id}
-                        label={a.name}
-                      />
+                      {/* Validated, published and deprecated adapters are
+                          part of the audit trail: deprecate, don't delete. */}
+                      {a.status === "draft" || a.status === "trained" ? (
+                        <DeleteRowButton
+                          kind="adapter"
+                          id={a.id}
+                          label={a.name}
+                        />
+                      ) : null}
                     </td>
                   </tr>
                 ))}

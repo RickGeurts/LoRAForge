@@ -35,6 +35,10 @@ Everything below is real, not mocked:
 - Audit record per run: frozen workflow snapshot, verbatim prompts + hashes, document hashes, per-step evidence, reviewer sign-off, record hash. Export via `GET /runs/{id}/audit`.
 - Failure ontologies: a versioned failure-mode tree per ontology, bound to workflow nodes (optionally scoped to branches), drawn as a mind map. At Human Review the reviewer tags the steps they disagree with; the tags are hashed into the audit record and the map shows tag counts per step.
 - Projects: one per regulatory workstream. A project owns workflows, failure ontologies and datasets (adapters and tasks stay shared); a node may only bind its own project's or a shared failure ontology. Runs freeze `projectId` into the record hash (only when set). A sidebar switcher scopes the lists and create forms. Moves go through `POST /projects/move`; saving a workflow or ontology never changes its project.
+- Append-only audit trail: runs cannot be deleted, only voided (who, why). A hash-chained `ledger_entry` table (triggers refuse UPDATE/DELETE) records every run recorded/reviewed/voided and adapter status change; `/ledger/head` and each audit export carry the chain head for anchoring outside the app. Existing runs are backfilled at startup.
+- Model identity per AI step: Ollama digest + version, or adapter weights sha256 + base-model revision + library versions.
+- Adapter governance: bound steps fail closed (missing adapter, no/changed weights, disallowed status, LoRA failure stop the run as `failed`, never fall back to another model). Decision runs need `validated`/`published`; `test` runs may use `draft`/`trained`. Status moves forward only via `POST /adapters/{id}/status`; identity is frozen after draft.
+- Maker-checker: runs record `initiator`; the reviewer must be someone else. Names only, no auth.
 - React Flow workflow editor in a Next.js frontend.
 
 Out of scope here: document acquisition. The prospectus crawler lives in the
@@ -85,6 +89,8 @@ cd frontend; npm run build
 - No default confidence: `null` when nothing measured one; a rejection has no confidence rather than `0.0`.
 - Placeholder output is marked `synthetic: true`, excluded from the decision's explanation and listed as a caveat.
 - Each run freezes the graph it executed (`workflowSnapshot`) and stores the record hash; `integrity` and `reliability` are separate verdicts.
+- Runs are never deleted, and every change to a record is chained in the ledger in the same transaction. New fields join the record hash only when set, so older records keep their hashes.
+- An adapter-bound step runs on its own pinned weights or stops the run; no fallback model answers under an adapter's name.
 
 ## Working agreements for Claude
 

@@ -5,10 +5,9 @@ import { useRouter } from "next/navigation";
 
 import { api } from "@/lib/api";
 
-type Kind = "run" | "adapter" | "finetune";
+type Kind = "adapter" | "finetune";
 
 const NOUN: Record<Kind, string> = {
-  run: "run",
   adapter: "adapter",
   finetune: "fine-tune run",
 };
@@ -39,8 +38,7 @@ export function DeleteRowButton({
     }
     setSubmitting(true);
     try {
-      if (kind === "run") await api.deleteRun(id);
-      else if (kind === "adapter") await api.deleteAdapter(id);
+      if (kind === "adapter") await api.deleteAdapter(id);
       else if (kind === "finetune") await api.deleteFinetuneRun(id);
       router.refresh();
     } catch (err) {

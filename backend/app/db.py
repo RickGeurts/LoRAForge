@@ -29,6 +29,11 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "workflow_snapshot": "JSON DEFAULT NULL",
         "record_hash": "TEXT DEFAULT NULL",
         "project_id": "TEXT DEFAULT NULL",
+        "initiator": "TEXT DEFAULT NULL",
+        "purpose": "TEXT DEFAULT 'decision'",
+        "voided_at": "DATETIME DEFAULT NULL",
+        "voided_by": "TEXT DEFAULT NULL",
+        "void_reason": "TEXT DEFAULT NULL",
     },
     "workflow": {"project_id": "TEXT DEFAULT NULL"},
     "failure_ontology": {"project_id": "TEXT DEFAULT NULL"},
@@ -40,7 +45,10 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "current_epoch": "INTEGER DEFAULT 0",
         "error": "TEXT DEFAULT NULL",
     },
-    "adapter": {"weights_path": "TEXT DEFAULT NULL"},
+    "adapter": {
+        "weights_path": "TEXT DEFAULT NULL",
+        "weights_sha256": "TEXT DEFAULT NULL",
+    },
     "task": {
         "kind": "TEXT DEFAULT 'generator'",
         "labels": "JSON DEFAULT '[]'",
@@ -79,6 +87,7 @@ def init_db() -> None:
     from app.models.dataset import DatasetTable  # noqa: F401
     from app.models.failure_ontology import FailureOntologyTable  # noqa: F401
     from app.models.finetune import FineTuneRunTable  # noqa: F401
+    from app.models.ledger import LedgerEntryTable  # noqa: F401
     from app.models.project import ProjectTable  # noqa: F401
     from app.models.run import RunTable  # noqa: F401
     from app.models.task import TaskTable  # noqa: F401
@@ -86,6 +95,27 @@ def init_db() -> None:
 
     SQLModel.metadata.create_all(engine)
     _apply_column_patches()
+    _protect_ledger()
+
+
+# The ledger is append-only. These triggers make the database itself
+# refuse to change or remove an entry, so no code path (or a stray SQL
+# console) can do it by accident. Deliberate tampering can still drop the
+# triggers; the hash chain and an exported head are what reveal that.
+_LEDGER_TRIGGERS = (
+    """CREATE TRIGGER IF NOT EXISTS ledger_entry_no_update
+       BEFORE UPDATE ON ledger_entry
+       BEGIN SELECT RAISE(ABORT, 'ledger entries are append-only'); END""",
+    """CREATE TRIGGER IF NOT EXISTS ledger_entry_no_delete
+       BEFORE DELETE ON ledger_entry
+       BEGIN SELECT RAISE(ABORT, 'ledger entries are append-only'); END""",
+)
+
+
+def _protect_ledger() -> None:
+    with engine.begin() as conn:
+        for ddl in _LEDGER_TRIGGERS:
+            conn.execute(text(ddl))
 
 
 def get_session() -> Iterator[Session]:

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AdapterGovernance } from "@/components/adapter-governance";
 import { DeleteRowButton } from "@/components/delete-row-button";
 import { PageHeader } from "@/components/page-header";
 import { TaskChip } from "@/components/task-chip";
@@ -9,6 +10,7 @@ import {
   type Adapter,
   type Dataset,
   type FineTuneRun,
+  type LedgerEntry,
   type Task,
   type Workflow,
 } from "@/lib/api";
@@ -42,11 +44,12 @@ export default async function AdapterDetailPage({
   // task (kind+labels), source dataset, source fine-tune run, workflows that
   // bind this adapter. Each lookup is best-effort — fall back to "—" if the
   // related row is gone.
-  const [task, datasets, finetuneRuns, workflows] = await Promise.all([
+  const [task, datasets, finetuneRuns, workflows, history] = await Promise.all([
     api.task(adapter.taskType).catch(() => null as Task | null),
     api.datasets().catch(() => [] as Dataset[]),
     api.finetuneRuns().catch(() => [] as FineTuneRun[]),
     api.workflows().catch(() => [] as Workflow[]),
+    api.adapterHistory(adapter.id).catch(() => [] as LedgerEntry[]),
   ]);
 
   const sourceRun = finetuneRuns.find((r) => r.producedAdapterId === adapter.id) ?? null;
@@ -74,11 +77,14 @@ export default async function AdapterDetailPage({
           <span className="inline-flex items-center rounded-full bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-xs text-zinc-700 dark:text-zinc-300">
             {adapter.status}
           </span>
-          <DeleteRowButton kind="adapter" id={adapter.id} label={adapter.name} />
+          {adapter.status === "draft" || adapter.status === "trained" ? (
+            <DeleteRowButton kind="adapter" id={adapter.id} label={adapter.name} />
+          ) : null}
         </div>
       </div>
 
       <section className="px-8 py-4 max-w-5xl space-y-5">
+        <AdapterGovernance adapter={adapter} history={history} />
         <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5 space-y-3">
           <h2 className="text-xs uppercase tracking-wide text-zinc-500">
             Target task

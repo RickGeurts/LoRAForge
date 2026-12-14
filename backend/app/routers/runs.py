@@ -17,11 +17,12 @@ from app.models.run import (
     RunCreate,
     RunTable,
     TraceEntry,
+    VoidRequest,
 )
 from app.models.task import TaskTable
 from app.models.workflow import WorkflowTable
 from app.routers.projects import run_in_project
-from app.services import audit
+from app.services import audit, ledger
 from app.services.executor import (
     ExecutionResult,
     PendingReview,
@@ -108,9 +109,13 @@ def _resolve_failure_tags(
 
 @router.get("", response_model=list[Run], response_model_by_alias=True)
 def list_runs(
-    project: str | None = None, session: Session = Depends(get_session)
+    project: str | None = None,
+    include_voided: bool = False,
+    session: Session = Depends(get_session),
 ) -> list[Run]:
     rows = session.exec(select(RunTable)).all()
+    if not include_voided:
+        rows = [r for r in rows if r.voided_at is None]
     if project is not None:
         wf_projects = {
             w.id: w.project_id for w in session.exec(select(WorkflowTable)).all()
@@ -136,6 +141,12 @@ def get_run(run_id: str, session: Session = Depends(get_session)) -> Run:
 def create_run(
     payload: RunCreate, session: Session = Depends(get_session)
 ) -> Run:
+    initiator = payload.initiator.strip()
+    if not initiator:
+        raise HTTPException(
+            status_code=422,
+            detail="Say who is starting this run: the initiator's name is required.",
+        )
     workflow_row = session.get(WorkflowTable, payload.workflow_id)
     if workflow_row is None:
         raise HTTPException(
@@ -161,6 +172,7 @@ def create_run(
         adapters=adapters,
         tasks=tasks,
         run_id=run_id,
+        purpose=payload.purpose,
     )
 
     run = Run(
@@ -169,6 +181,8 @@ def create_run(
         workflowVersion=workflow.version,
         # Frozen: a later move of the workflow doesn't move this decision.
         projectId=workflow.project_id,
+        initiator=initiator,
+        purpose=payload.purpose,
         status=result.status,  # type: ignore[arg-type]
         inputs=payload.inputs,
         output=result.output,
@@ -187,6 +201,16 @@ def create_run(
     if result.pending is not None:
         row.resume_state = result.pending.to_json()
     session.add(row)
+    # Chained in the same transaction: the run and its ledger entry are
+    # stored together or not at all.
+    ledger.append(
+        session,
+        event="run.recorded",
+        subject_id=run_id,
+        subject_hash=run.record_hash,
+        actor=initiator,
+        note=f"{payload.purpose} run, status {result.status}",
+    )
     session.commit()
     session.refresh(row)
     return row.to_api()
@@ -208,6 +232,11 @@ def review_run(
     row = session.get(RunTable, run_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Run not found")
+    if row.voided_at is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Run {run_id} was voided and can no longer be reviewed.",
+        )
     if row.status != "awaiting_review" or not row.resume_state:
         raise HTTPException(
             status_code=409,
@@ -217,7 +246,19 @@ def review_run(
             ),
         )
 
-    reviewer = payload.reviewer.strip() or "analyst"
+    reviewer = payload.reviewer.strip()
+    if not reviewer:
+        raise HTTPException(
+            status_code=422, detail="The reviewer's name is required."
+        )
+    if row.initiator and reviewer.casefold() == row.initiator.strip().casefold():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{reviewer} started this run, so they cannot also sign it "
+                "off. Another person must review it."
+            ),
+        )
     pending = PendingReview.from_json(row.resume_state)
     review = ReviewRecord(
         nodeId=pending.node_id,
@@ -261,6 +302,7 @@ def review_run(
             tasks=tasks,
             run_id=run_id,
             resume=resume,
+            purpose=row.purpose or "decision",
         )
 
     row.status = result.status
@@ -283,18 +325,58 @@ def review_run(
     # otherwise read as a tamper.
     row.record_hash = audit.record_hash(row.to_api())
     session.add(row)
+    ledger.append(
+        session,
+        event="run.reviewed",
+        subject_id=run_id,
+        subject_hash=row.record_hash,
+        actor=reviewer,
+        note=f"{payload.decision}; run now {row.status}",
+    )
     session.commit()
     session.refresh(row)
     return row.to_api()
 
 
-@router.delete("/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_run(run_id: str, session: Session = Depends(get_session)) -> None:
+# There is deliberately no DELETE /runs/{id}. An audit trail that can lose
+# records is not a trail. A run that should not count is voided instead:
+# it stays stored, chained and exportable, marked with who withdrew it and
+# why.
+@router.post("/{run_id}/void", response_model=Run, response_model_by_alias=True)
+def void_run(
+    run_id: str, payload: VoidRequest, session: Session = Depends(get_session)
+) -> Run:
     row = session.get(RunTable, run_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Run not found")
-    session.delete(row)
+    if row.voided_at is not None:
+        raise HTTPException(status_code=409, detail=f"Run {run_id} is already voided.")
+    actor = payload.actor.strip()
+    reason = payload.reason.strip()
+    if not actor or not reason:
+        raise HTTPException(
+            status_code=422,
+            detail="Voiding a run needs both who is voiding it and why.",
+        )
+    now = datetime.now(timezone.utc)
+    row.voided_at = now
+    row.voided_by = actor
+    row.void_reason = reason
+    # A parked run that is voided can't be resumed later.
+    row.resume_state = None
+    session.add(row)
+    ledger.append(
+        session,
+        event="run.voided",
+        subject_id=run_id,
+        subject_hash=audit.record_hash(row.to_api()),
+        actor=actor,
+        note=reason,
+        at=now,
+    )
     session.commit()
+    session.refresh(row)
+    return row.to_api()
 
 
 @router.get("/{run_id}/artifacts/{node_id}")
@@ -361,6 +443,13 @@ def export_audit_record(
     package = audit.build_package(
         run, current_workflow=current_workflow, adapters=adapters
     )
+    # The ledger view: does the record still match what was chained for
+    # it, is the chain intact, and the head to anchor this export against.
+    package["integrity"]["ledger"] = {
+        **ledger.run_standing(session, run.id, package["integrity"]["computedHash"]),
+        "chain": ledger.verify_chain(session),
+        "head": ledger.head(session),
+    }
 
     if format == "md":
         body = audit.render_markdown(package)

@@ -47,6 +47,24 @@ _DEAD_EDGES_KEY = "_dead_edges"
 _SKIPPED_KEY = "_skipped_nodes"
 _SLOT_ORIGIN_KEY = "_slot_origin"
 _DECISION_KEY = "decision_output"
+DECISION_KEY = _DECISION_KEY
+# Set by POST /runs/{id}/review when the reviewer changed the decision on
+# a review gate form. A later Decision Output node keeps it.
+OVERRIDE_SOURCE = "human_review_override"
+
+
+def _override_note(chosen: Any) -> str | None:
+    """One sentence on a reviewer's changed decision, or None."""
+    if not (isinstance(chosen, dict) and chosen.get("source") == OVERRIDE_SOURCE):
+        return None
+    ai = chosen.get("aiDecision") or "none recorded"
+    text = (
+        f"Decision changed at human review by {chosen.get('reviewer') or 'the reviewer'} "
+        f"(AI decision: {ai})."
+    )
+    if chosen.get("justification"):
+        text += f" Justification: {chosen['justification']}"
+    return text
 _FALLBACK_ADAPTER_VERSION = "0.1.0"
 
 # Prefix stamped on every trace summary that is placeholder text rather
@@ -870,6 +888,9 @@ def _build_output(
         explanation = " ".join([explanation, *notes]).strip()
     elif not explanation:
         explanation = "Workflow executed without notable findings."
+    override = _override_note(chosen)
+    if override:
+        explanation = f"{override} {explanation}".strip()
 
     # If any AI step ran with a bound adapter, cite that adapter's version
     # in the audit-relevant decision payload. Otherwise fall back so legacy
@@ -1730,6 +1751,11 @@ def _record_review_decision(
                         f"{'Approved' if approved else 'Rejected'} by "
                         f"{review.reviewer} at "
                         f"{review.reviewed_at.isoformat()}.{note}"
+                        + (
+                            f" Changed the decision to {review.override['finalDecision']}."
+                            if review.override
+                            else ""
+                        )
                     ),
                     "finished_at": review.reviewed_at,
                     "synthetic": False,
@@ -1749,6 +1775,17 @@ def _record_review_decision(
                             if review.failure_tags
                             else {}
                         ),
+                        **(
+                            {
+                                "reviewForm": review.form,
+                                "answers": len(review.responses),
+                                "clausesJudged": len(review.clause_judgements),
+                                "clausesAdded": len(review.added_clauses),
+                            }
+                            if review.form
+                            else {}
+                        ),
+                        **({"override": review.override} if review.override else {}),
                     },
                 }
             )
@@ -2250,6 +2287,24 @@ def _run_decision_output_node(
     source = str(config.get("decision_from") or "auto").strip()
     slot = str(config.get("slot") or "").strip()
     evidence: dict[str, Any] = {"decisionFrom": source}
+    existing = state.get(_DECISION_KEY)
+    if _override_note(existing):
+        # A reviewer changed the decision at an earlier Human Review gate.
+        # Their decision stands; recomputing it from the AI would undo it.
+        evidence.update(
+            {
+                "decision": existing["decision"],
+                "confidence": None,
+                "keptOverride": True,
+                "reviewer": existing.get("reviewer"),
+            }
+        )
+        return (
+            "ok",
+            f"Decision: {existing['decision']} (changed at human review by "
+            f"{existing.get('reviewer') or 'the reviewer'}; kept).",
+            evidence,
+        )
     decision: str | None = None
     confidence: float | None = None
     problem: str | None = None
@@ -2352,7 +2407,7 @@ def _run_report_node(
     chosen = state.get(_DECISION_KEY)
     if isinstance(chosen, dict) and "decision" in chosen:
         decision, confidence = str(chosen["decision"]), chosen.get("confidence")
-        decided_by = f"Decision Output node (source: {chosen.get('source')})"
+        decided_by = _override_note(chosen) or f"Decision Output node (source: {chosen.get('source')})"
     else:
         types = {e.node_type for e in trace}
         decision, confidence = _decision_from_trace(trace, types, state)
@@ -2368,7 +2423,7 @@ def _run_report_node(
     conf = "not measured" if confidence is None else f"{float(confidence):.2f}"
     lines.append(f"**{decision}** (confidence {conf})")
     lines.append("")
-    lines.append(f"Decided by: {decided_by}.")
+    lines.append(f"Decided by: {decided_by.rstrip('.')}.")
     lines.append("")
 
     sources = list(state.get("clause_sources") or [])

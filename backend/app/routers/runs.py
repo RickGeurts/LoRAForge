@@ -23,7 +23,9 @@ from app.models.task import TaskTable
 from app.models.workflow import WorkflowTable
 from app.routers.projects import run_in_project
 from app.services import audit, ledger
+from app.routers.review_gate import check_review
 from app.services.executor import (
+    DECISION_KEY,
     ExecutionResult,
     PendingReview,
     ResumeState,
@@ -260,6 +262,10 @@ def review_run(
             ),
         )
     pending = PendingReview.from_json(row.resume_state)
+    failure_tags = _resolve_failure_tags(row, payload.failure_tags, session)
+    # The review gate form (if the node has one) is checked here, on the
+    # server: a browser cannot skip a required question or approval rule.
+    gate = check_review(row, pending, payload)
     review = ReviewRecord(
         nodeId=pending.node_id,
         nodeLabel=pending.node_label,
@@ -267,8 +273,22 @@ def review_run(
         reviewer=reviewer,
         note=payload.note.strip(),
         reviewedAt=datetime.now(timezone.utc),
-        failureTags=_resolve_failure_tags(row, payload.failure_tags, session),
+        failureTags=failure_tags,
+        **gate,
     )
+    override = gate.get("override")
+    if payload.decision == "approved" and override:
+        # The reviewer's decision replaces the AI's from here on. Decision
+        # Output keeps it, and the output says who changed it and why.
+        pending.state[DECISION_KEY] = {
+            "decision": override["finalDecision"],
+            "confidence": None,
+            "source": "human_review_override",
+            "sourceNodeId": pending.node_id,
+            "reviewer": reviewer,
+            "aiDecision": override.get("aiDecision"),
+            "justification": override.get("justification"),
+        }
     resume = ResumeState(
         pending=pending,
         trace=[TraceEntry(**entry) for entry in (row.trace or [])],

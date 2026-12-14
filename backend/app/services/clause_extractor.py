@@ -161,6 +161,11 @@ class Clause:
     # Notes" is a status clause whose substance is subordination and
     # ranking, and an MREL assessment needs both facts.
     tags: tuple[str, ...] = ()
+    # Character offsets of the clause (heading included) in the text it
+    # was extracted from. Lets a reviewer's document pane highlight the
+    # exact span the step produced instead of searching for it.
+    start: int | None = None
+    end: int | None = None
 
     def with_source(self, filename: str | None) -> "Clause":
         """Same clause, attributed to the file it came from."""
@@ -188,6 +193,8 @@ class Clause:
             "part": self.part,
             "scheme": self.scheme,
             "tags": ", ".join(self.tags),
+            "start": self.start,
+            "end": self.end,
         }
 
     def source_anchor(self) -> str:
@@ -458,6 +465,8 @@ def _numbered_clauses(
                 page=_page_at(page_map, line.start),
                 part=part.title if part else None,
                 scheme="condition",
+                start=line.start,
+                end=body_end,
             )
         )
     return clauses
@@ -476,6 +485,8 @@ def _marker_clauses(text: str) -> list[Clause]:
                 tags=_tags(body, title),
                 text=body,
                 scheme="marker",
+                start=match.start(),
+                end=match.end(),
             )
         )
     return out

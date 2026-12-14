@@ -19,7 +19,7 @@ def _mode(id_: str, label: str, parent: str | None = None) -> dict:
 
 
 def _start_run(client: TestClient, workflow_id: str) -> dict:
-    response = client.post("/runs", json={"workflowId": workflow_id, "inputs": {}})
+    response = client.post("/runs", json={"workflowId": workflow_id, "inputs": {}, "initiator": "maker"})
     assert response.status_code == 201, response.text
     return response.json()
 

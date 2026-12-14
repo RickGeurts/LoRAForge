@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
+from app.services import model_identity
 from app.models.adapter import Adapter, EvaluationMetrics
 from app.models.dataset import Dataset
 from app.models.finetune import (
@@ -713,6 +714,9 @@ def execute_real_finetune(
             ),
         ),
         weightsPath=relative_weights,
+        # Pin the weights as written: a run refuses this adapter if the
+        # files on disk no longer match.
+        weightsSha256=model_identity.weights_sha256(relative_weights),
         createdAt=cursor,
     )
 

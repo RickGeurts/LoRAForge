@@ -11,6 +11,7 @@ from app.routers import (
     documents,
     failure_ontologies,
     finetune,
+    ledger,
     ollama,
     projects,
     rules,
@@ -19,6 +20,7 @@ from app.routers import (
     templates,
     workflows,
 )
+from app.services.ledger import backfill_runs
 from app.services.seed import seed_if_empty
 
 
@@ -27,6 +29,9 @@ async def lifespan(app: FastAPI):
     init_db()
     with Session(engine) as session:
         seed_if_empty(session)
+        # Runs recorded before the ledger existed (and seeded runs) enter
+        # the chain here, marked as backfilled.
+        backfill_runs(session)
     yield
 
 
@@ -57,6 +62,7 @@ app.include_router(ollama.router)
 app.include_router(rules.router)
 app.include_router(failure_ontologies.router)
 app.include_router(projects.router)
+app.include_router(ledger.router)
 
 
 @app.get("/")

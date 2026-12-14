@@ -488,6 +488,9 @@ def _seed_runs(workflows: list[Workflow]) -> list[RunTable]:
         workflowId=template.id,
         workflowVersion=template.version,
         projectId=template.project_id,
+        # Not a person: the seeded demo run. Any named reviewer may sign
+        # it off.
+        initiator="system (seed)",
         status=result.status,  # type: ignore[arg-type]
         inputs=inputs,
         output=result.output,

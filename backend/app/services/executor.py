@@ -34,6 +34,7 @@ from app.services import (
     audit,
     clause_extractor,
     document_loader,
+    model_identity,
     ollama_client,
     rule_engine,
     transformer,
@@ -279,6 +280,10 @@ class AiStep:
     task_template_hash: str | None = None
     synthetic: bool = False
     evidence: dict[str, Any] | None = None
+    # Set when the step must not count as having run: an adapter-bound
+    # step that could not run with its own weights. The executor stops the
+    # run here instead of letting another model answer in its place.
+    blocked: str | None = None
 
 
 def _record_prompt(prompt: str, limit: int = _PROMPT_RECORD_LIMIT) -> str:
@@ -406,18 +411,22 @@ def _run_hf_node(
     prompt_hash = audit.sha256_text(prompt)
 
     if result.error:
-        step = _placeholder_step(
-            node,
-            inputs,
-            reason=f"LoRA inference failed ({result.error}).",
-            task=task,
+        # Fail closed: the binding says these weights answer this step.
+        # If they can't, no other model may answer in their place.
+        return AiStep(
+            status="error",
+            summary=f"LoRA inference failed ({result.error}).",
+            prompt=recorded_prompt,
+            prompt_hash=prompt_hash,
+            prompt_chars=len(prompt),
+            task_id=task_id,
+            task_template_hash=template_hash,
+            evidence={"inference": "local-lora", "error": result.error},
+            blocked=(
+                f"Adapter {adapter.id} v{adapter.version} could not run on its "
+                f"own weights ({result.error})."
+            ),
         )
-        # The prompt was built and dispatched; it belongs on the record
-        # even though nothing came back.
-        step.prompt = recorded_prompt
-        step.prompt_hash = prompt_hash
-        step.prompt_chars = len(prompt)
-        return step
 
     prefix = f"[adapter {adapter.id} v{adapter.version} (LoRA on local weights)] "
     return AiStep(
@@ -435,6 +444,15 @@ def _run_hf_node(
             "inference": "local-lora",
             "baseModel": adapter.base_model,
             "weightsPath": adapter.weights_path,
+            "modelIdentity": {
+                "runtime": "transformers+peft",
+                "baseModel": adapter.base_model,
+                "baseModelRevision": result.base_revision,
+                "adapterId": adapter.id,
+                "adapterVersion": adapter.version,
+                "weightsSha256": model_identity.weights_sha256(adapter.weights_path),
+                "libraries": model_identity.library_versions(),
+            },
         },
     )
 
@@ -881,6 +899,7 @@ def execute_workflow(
     tasks: dict[str, Task] | None = None,
     run_id: str | None = None,
     resume: "ResumeState | None" = None,
+    purpose: str = "decision",
 ) -> ExecutionResult:
     """Run a workflow against inputs.
 
@@ -919,6 +938,10 @@ def execute_workflow(
 
     installed_names: set[str] = set()
     fallback_model: str | None = None
+    # Content identity of what Ollama serves under each tag, so a step
+    # records which weights answered, not only which name was asked for.
+    ollama_digests: dict[str, str | None] = {}
+    ollama_version: str | None = None
     if use_ollama:
         # Prefer the configured default if it's installed; otherwise pick the
         # first available model so we never call generate() with a name Ollama
@@ -927,6 +950,13 @@ def execute_workflow(
         installed_names = {
             str(m.get("name") or "") for m in installed if not m.get("stub")
         }
+        ollama_digests = {
+            str(m.get("name") or ""): m.get("digest")
+            for m in installed
+            if not m.get("stub")
+        }
+        if installed_names:
+            ollama_version = ollama_client.get_version()
         if ollama_client.OLLAMA_DEFAULT_MODEL in installed_names:
             fallback_model = ollama_client.OLLAMA_DEFAULT_MODEL
         elif installed_names:
@@ -1011,6 +1041,22 @@ def execute_workflow(
         adapter = adapters.get(node.adapter_id) if node.adapter_id else None
         adapter_id = adapter.id if adapter else None
         adapter_version = adapter.version if adapter else None
+
+        # Fail closed on adapter bindings. An AI step bound to an adapter
+        # either runs on that adapter's own, unchanged weights under a
+        # status that allows it, or the run stops here. Answering with
+        # the base model (or a different one) under the adapter's name
+        # would put a decision on record that the adapter never made.
+        if node.group == "ai" and node.adapter_id:
+            blocked, gate_evidence = _adapter_gate(node, adapter, purpose)
+            if blocked is not None:
+                return _blocked_result(
+                    node, trace, cursor, blocked,
+                    evidence=gate_evidence,
+                    downstream=[n.id for n in ordered[index + 1 :]],
+                    adapter_id=adapter_id,
+                    adapter_version=adapter_version,
+                )
 
         # Document Handler reads every file at the configured path and
         # concatenates them into state["document_text"]. AI nodes consume
@@ -1298,6 +1344,11 @@ def execute_workflow(
                 node_evidence["promptHash"] = audit.sha256_text(probe_prompt)
                 node_evidence["prompt"] = _record_prompt(probe_prompt)
                 node_evidence["model"] = probe_model
+                node_evidence["modelIdentity"] = model_identity.ollama_identity(
+                    probe_model,
+                    digests=ollama_digests,
+                    runtime_version=ollama_version,
+                )
                 if result is None or result.error:
                     err = result.error if result else "no_result"
                     state["ai_confidence"] = None
@@ -1437,6 +1488,25 @@ def execute_workflow(
                 reason=f"Node type {node.type!r} has no implementation yet.",
                 status="ok",
                 task=task,
+            )
+
+        if step.blocked is not None:
+            return _blocked_result(
+                node, trace, cursor, step.blocked,
+                evidence=step.evidence or {},
+                downstream=[n.id for n in ordered[index + 1 :]],
+                adapter_id=adapter_id,
+                adapter_version=adapter_version,
+                prompt_hash=step.prompt_hash,
+            )
+
+        if (
+            step.model
+            and step.evidence is not None
+            and str(step.evidence.get("inference", "")).startswith("ollama")
+        ):
+            step.evidence["modelIdentity"] = model_identity.ollama_identity(
+                step.model, digests=ollama_digests, runtime_version=ollama_version
             )
 
         if node.adapter_id and adapter is None:
@@ -1724,25 +1794,127 @@ def _resolve_ai_model(
     fallback_model: str | None,
     installed_names: set[str],
 ) -> tuple[str | None, TraceStatus | None, str]:
-    """Pick the base model for an AI node and build any summary prefix.
+    """Pick the Ollama model for an AI node that has no adapter.
 
     Returns (model_name, forced_status_or_none, summary_prefix).
-    """
-    # A binding that points at a deleted adapter is reported by the
-    # executor's main loop, which does it for every path (Ollama, local
-    # LoRA, placeholder, non-AI) and attaches the evidence. Flagging it
-    # here as well stamped the note onto the summary twice.
-    if adapter is None:
-        return fallback_model, None, ""
 
-    # Adapter exists. Prefer its baseModel, but only if Ollama actually has
-    # that model installed; otherwise warn and fall back so the run still
-    # completes.
-    if adapter.base_model in installed_names:
-        return adapter.base_model, None, f"[adapter {adapter.id} v{adapter.version}] "
-    return (
-        fallback_model,
-        "warn",
-        f"[adapter {adapter.id} requires base model {adapter.base_model!r}, "
-        f"not installed — falling back to {fallback_model!r}] ",
+    Adapter-bound steps never reach Ollama: `_adapter_gate` either sends
+    them to their own LoRA weights or stops the run. This used to fall
+    back to the default model when the adapter's base model wasn't
+    installed, which put an answer on record under an adapter's name that
+    the adapter never gave.
+    """
+    if adapter is not None:  # pragma: no cover - guarded by _adapter_gate
+        raise RuntimeError(
+            f"adapter-bound step {node.id} reached the Ollama path"
+        )
+    return fallback_model, None, ""
+
+
+# Adapter statuses a run may use. A decision run needs an adapter someone
+# validated; a test run (e.g. trying a freshly trained adapter) may use
+# any adapter that hasn't been withdrawn. Deprecated never runs.
+_DECISION_ADAPTER_STATUSES = frozenset({"validated", "published"})
+_TEST_ADAPTER_STATUSES = frozenset({"draft", "trained", "validated", "published"})
+
+
+def _adapter_gate(
+    node: WorkflowNode, adapter: Adapter | None, purpose: str
+) -> tuple[str | None, dict[str, Any]]:
+    """(reason the step may not run, evidence). Reason None means go.
+
+    Checks, in order: the adapter exists; its status allows this kind of
+    run; it has trained weights on disk; those weights still hash to what
+    was registered at training time.
+    """
+    if adapter is None:
+        return (
+            f"The step is bound to adapter {node.adapter_id!r}, which is no "
+            "longer in the registry, so the weights that should answer it "
+            "cannot be identified.",
+            {"brokenAdapterBinding": node.adapter_id},
+        )
+    evidence: dict[str, Any] = {
+        "adapterStatus": adapter.status,
+        "runPurpose": purpose,
+        "registeredWeightsSha256": adapter.weights_sha256,
+    }
+    allowed = (
+        _TEST_ADAPTER_STATUSES if purpose == "test" else _DECISION_ADAPTER_STATUSES
+    )
+    if adapter.status not in allowed:
+        if adapter.status == "deprecated":
+            why = "it is deprecated"
+        else:
+            why = (
+                f"its status is {adapter.status!r}; decision runs only use "
+                "validated or published adapters (a test run may use it)"
+            )
+        return (f"Adapter {adapter.id} v{adapter.version} may not run: {why}.", evidence)
+
+    from app.services import hf_inference
+
+    if not adapter.weights_path or not hf_inference.has_local_weights(
+        adapter.weights_path
+    ):
+        return (
+            f"Adapter {adapter.id} v{adapter.version} has no trained weights "
+            "on disk. Running the base model alone under the adapter's name "
+            "would misstate what produced this step.",
+            evidence,
+        )
+    actual = model_identity.weights_sha256(adapter.weights_path)
+    evidence["weightsSha256"] = actual
+    if adapter.weights_sha256 and actual != adapter.weights_sha256:
+        return (
+            f"Adapter {adapter.id} v{adapter.version}'s weights on disk no "
+            "longer match the hash registered when it was trained.",
+            evidence,
+        )
+    return None, evidence
+
+
+def _blocked_result(
+    node: WorkflowNode,
+    trace: list[TraceEntry],
+    cursor: datetime,
+    reason: str,
+    *,
+    evidence: dict[str, Any],
+    downstream: list[str],
+    adapter_id: str | None,
+    adapter_version: str | None,
+    prompt_hash: str | None = None,
+) -> ExecutionResult:
+    """Stop the run at a step that may not run, and say so on the record.
+
+    The run ends `failed` with no output: nothing downstream executed, and
+    a decision assembled without this step would not be the workflow's.
+    """
+    cursor = cursor + timedelta(milliseconds=_NODE_STEP_MS)
+    trace.append(
+        TraceEntry(
+            nodeId=node.id,
+            nodeType=node.type,
+            label=node.label,
+            group=node.group,
+            status="error",
+            summary=(
+                f"[blocked] {reason} The run stopped here; "
+                f"{len(downstream)} downstream step(s) did not execute."
+            ),
+            startedAt=cursor,
+            finishedAt=cursor,
+            adapterId=adapter_id,
+            adapterVersion=adapter_version,
+            promptHash=prompt_hash,
+            evidence={
+                **evidence,
+                "blocked": reason,
+                "notExecutedNodeIds": downstream,
+            },
+        )
+    )
+    return ExecutionResult(
+        status="failed", output=None, trace=trace, finished_at=cursor
     )

@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 def _start_run(client: TestClient, workflow_id: str, **inputs) -> dict:
     response = client.post(
-        "/runs", json={"workflowId": workflow_id, "inputs": inputs}
+        "/runs", json={"workflowId": workflow_id, "inputs": inputs, "initiator": "maker"}
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -340,3 +340,214 @@ def test_legacy_run_without_a_hash_reports_unknown_not_verified(
     package = client.get(f"/runs/{run['id']}/audit").json()
     assert package["integrity"]["verified"] is None
     assert package["workflow"]["drift"]["comparable"] is False
+
+
+# --------------------------------------------------------------------
+# Retention: records are never removed, and history can't be rewritten
+# --------------------------------------------------------------------
+
+
+def test_runs_cannot_be_deleted(client: TestClient, mrel_workflow_id: str) -> None:
+    """An audit trail that can lose records is not a trail."""
+    run = _start_run(client, mrel_workflow_id)
+    assert client.delete(f"/runs/{run['id']}").status_code == 405
+    assert client.get(f"/runs/{run['id']}").status_code == 200
+
+
+def test_a_voided_run_stays_stored_chained_and_exportable(
+    client: TestClient, mrel_workflow_id: str
+) -> None:
+    run = _start_run(client, mrel_workflow_id)
+    assert client.post(
+        f"/runs/{run['id']}/void", json={"actor": "maker", "reason": ""}
+    ).status_code == 422
+
+    voided = client.post(
+        f"/runs/{run['id']}/void",
+        json={"actor": "maker", "reason": "Started on the wrong prospectus."},
+    )
+    assert voided.status_code == 200, voided.text
+    body = voided.json()
+    assert body["voidedBy"] == "maker"
+    # Voiding doesn't change what the record says.
+    assert body["recordHash"] == run["recordHash"]
+
+    listed = {r["id"] for r in client.get("/runs").json()}
+    assert run["id"] not in listed
+    with_voided = {r["id"] for r in client.get("/runs?include_voided=true").json()}
+    assert run["id"] in with_voided
+
+    package = client.get(f"/runs/{run['id']}/audit").json()
+    assert package["run"]["voided"]["reason"] == "Started on the wrong prospectus."
+    assert any("voided" in c for c in package["reliability"]["caveats"])
+    events = [e["event"] for e in package["integrity"]["ledger"]["entries"]]
+    assert events == ["run.recorded", "run.voided"]
+
+    # A voided run can't be reviewed back into play.
+    review = client.post(
+        f"/runs/{run['id']}/review",
+        json={"decision": "approved", "reviewer": "checker"},
+    )
+    assert review.status_code == 409
+
+
+def test_every_record_change_is_chained_in_the_ledger(
+    client: TestClient, mrel_workflow_id: str
+) -> None:
+    run = _start_run(client, mrel_workflow_id)
+    reviewed = client.post(
+        f"/runs/{run['id']}/review",
+        json={"decision": "approved", "reviewer": "checker"},
+    ).json()
+    entries = client.get("/ledger", params={"subject": run["id"]}).json()
+    assert [e["event"] for e in entries] == ["run.recorded", "run.reviewed"]
+    assert entries[0]["subjectHash"] == run["recordHash"]
+    assert entries[1]["subjectHash"] == reviewed["recordHash"]
+    assert entries[0]["actor"] == "maker"
+    assert entries[1]["actor"] == "checker"
+    assert entries[1]["prevHash"] != entries[0]["prevHash"]
+
+    head = client.get("/ledger/head").json()
+    assert head["chain"]["verified"] is True
+    package = client.get(f"/runs/{run['id']}/audit").json()
+    ledger_view = package["integrity"]["ledger"]
+    assert ledger_view["matchesLedger"] is True
+    assert ledger_view["head"]["seq"] >= entries[1]["seq"]
+
+
+def test_a_rehashed_edit_still_shows_against_the_ledger(
+    client: TestClient, mrel_workflow_id: str
+) -> None:
+    """The case the record hash alone can't catch.
+
+    Whoever can write the row can also recompute its hash. The ledger
+    entry was chained when the run was recorded, so it still disagrees.
+    """
+    from sqlmodel import Session
+
+    from app.db import engine
+    from app.models.run import RunTable
+    from app.services import audit
+
+    run = _start_run(client, mrel_workflow_id)
+    with Session(engine) as session:
+        row = session.get(RunTable, run["id"])
+        trace = copy.deepcopy(row.trace)
+        trace[0]["summary"] = "Everything in order."
+        row.trace = trace
+        row.record_hash = audit.record_hash(row.to_api())
+        session.add(row)
+        session.commit()
+
+    integrity = client.get(f"/runs/{run['id']}/audit").json()["integrity"]
+    assert integrity["verified"] is True  # the row agrees with itself...
+    assert integrity["ledger"]["matchesLedger"] is False  # ...not with history
+    assert "MISMATCH" in integrity["ledger"]["note"]
+
+
+def test_the_database_refuses_to_change_or_remove_ledger_entries(
+    client: TestClient, mrel_workflow_id: str
+) -> None:
+    import pytest
+    from sqlalchemy import text
+    from sqlalchemy.exc import DatabaseError
+
+    from app.db import engine
+
+    _start_run(client, mrel_workflow_id)
+    for sql in (
+        "UPDATE ledger_entry SET actor = 'someone else'",
+        "DELETE FROM ledger_entry",
+    ):
+        with pytest.raises(DatabaseError, match="append-only"):
+            with engine.begin() as conn:
+                conn.execute(text(sql))
+
+
+def test_a_rewritten_ledger_entry_breaks_the_chain(
+    client: TestClient, mrel_workflow_id: str
+) -> None:
+    """With the guard rail removed, the chain still shows the edit."""
+    from sqlalchemy import text
+
+    from app.db import _protect_ledger, engine
+
+    _start_run(client, mrel_workflow_id)
+    assert client.get("/ledger/verify").json()["verified"] is True
+    with engine.begin() as conn:
+        original = conn.execute(
+            text("SELECT actor FROM ledger_entry WHERE seq = 1")
+        ).scalar()
+        conn.execute(text("DROP TRIGGER ledger_entry_no_update"))
+        conn.execute(text("UPDATE ledger_entry SET actor = 'mallory' WHERE seq = 1"))
+    try:
+        verdict = client.get("/ledger/verify").json()
+        assert verdict["verified"] is False
+        assert verdict["firstBrokenSeq"] == 1
+    finally:
+        # Restore, so the shared test database has a clean chain again.
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE ledger_entry SET actor = :a WHERE seq = 1"),
+                {"a": original},
+            )
+        _protect_ledger()
+    assert client.get("/ledger/verify").json()["verified"] is True
+
+
+# --------------------------------------------------------------------
+# Four eyes: the person who started a run cannot sign it off
+# --------------------------------------------------------------------
+
+
+def test_a_run_needs_an_initiator(client: TestClient, mrel_workflow_id: str) -> None:
+    for body in (
+        {"workflowId": mrel_workflow_id, "inputs": {}},
+        {"workflowId": mrel_workflow_id, "inputs": {}, "initiator": "  "},
+    ):
+        assert client.post("/runs", json=body).status_code == 422
+
+
+def test_the_initiator_cannot_review_their_own_run(
+    client: TestClient, mrel_workflow_id: str
+) -> None:
+    run = _start_run(client, mrel_workflow_id)
+    assert run["initiator"] == "maker"
+    for reviewer in ("maker", " Maker ", ""):
+        response = client.post(
+            f"/runs/{run['id']}/review",
+            json={"decision": "approved", "reviewer": reviewer},
+        )
+        assert response.status_code in (409, 422), reviewer
+    assert client.get(f"/runs/{run['id']}").json()["status"] == "awaiting_review"
+
+    ok = client.post(
+        f"/runs/{run['id']}/review",
+        json={"decision": "approved", "reviewer": "checker"},
+    )
+    assert ok.status_code == 200
+    four_eyes = client.get(f"/runs/{run['id']}/audit").json()["reliability"]["fourEyes"]
+    assert four_eyes == {
+        "initiator": "maker",
+        "reviewer": "checker",
+        "shown": True,
+        "note": "Started and signed off by different people.",
+    }
+
+
+def test_a_test_run_says_it_is_not_a_decision(
+    client: TestClient, mrel_workflow_id: str
+) -> None:
+    run = client.post(
+        "/runs",
+        json={
+            "workflowId": mrel_workflow_id,
+            "inputs": {},
+            "initiator": "maker",
+            "purpose": "test",
+        },
+    ).json()
+    package = client.get(f"/runs/{run['id']}/audit").json()
+    assert package["run"]["purpose"] == "test"
+    assert package["reliability"]["assessmentGrade"] is False
+    assert any("test run" in c for c in package["reliability"]["caveats"])

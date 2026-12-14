@@ -23,6 +23,11 @@ RunStatus = Literal[
 ]
 TraceStatus = Literal["ok", "warn", "error"]
 ReviewDecisionValue = Literal["approved", "rejected"]
+# "decision": a run whose record may support a regulatory decision. Only
+# validated or published adapters may run in it.
+# "test": a trial run, e.g. of a freshly trained adapter. Any non-
+# deprecated adapter may run; the record says it is not a decision.
+RunPurpose = Literal["decision", "test"]
 
 
 class TraceArtifact(BaseModel):
@@ -165,8 +170,10 @@ class ReviewDecision(BaseModel):
 
     decision: ReviewDecisionValue
     # No auth system (explicit non-goal), so the reviewer identifies
-    # themselves by name. Recorded verbatim in the audit trail.
-    reviewer: str = "analyst"
+    # themselves by name. Recorded verbatim in the audit trail. Required,
+    # and must differ from the run's initiator: a sign-off by the person
+    # who started the run is not a second pair of eyes.
+    reviewer: str
     note: str = ""
     failure_tags: list[FailureTagInput] = PydanticField(
         default_factory=list, alias="failureTags"
@@ -223,6 +230,10 @@ class Run(BaseModel):
     # later move of the workflow doesn't rewrite which workstream this
     # decision was taken in. None for runs recorded before projects.
     project_id: str | None = PydanticField(default=None, alias="projectId")
+    # Who started the run, by name (no auth system). None for runs
+    # recorded before initiators were captured.
+    initiator: str | None = None
+    purpose: RunPurpose = "decision"
     status: RunStatus
     inputs: dict[str, Any] = PydanticField(default_factory=dict)
     output: RunOutput | None = None
@@ -247,6 +258,12 @@ class Run(BaseModel):
     # stored. Recomputed on export; a mismatch means the record was
     # altered after the fact. See services/audit.py.
     record_hash: str | None = PydanticField(default=None, alias="recordHash")
+    # Set when the run was withdrawn. A voided run is never deleted: it
+    # stays in the database and the ledger, and the void itself is a
+    # ledger entry. Not part of the record hash (the record didn't change).
+    voided_at: datetime | None = PydanticField(default=None, alias="voidedAt")
+    voided_by: str | None = PydanticField(default=None, alias="voidedBy")
+    void_reason: str | None = PydanticField(default=None, alias="voidReason")
 
     model_config = {"populate_by_name": True}
 
@@ -256,8 +273,18 @@ class RunCreate(BaseModel):
 
     workflow_id: str = PydanticField(alias="workflowId")
     inputs: dict[str, Any] = PydanticField(default_factory=dict)
+    # Who is starting the run. Required: the reviewer must be someone else.
+    initiator: str
+    purpose: RunPurpose = "decision"
 
     model_config = {"populate_by_name": True}
+
+
+class VoidRequest(BaseModel):
+    """Client payload for POST /runs/{id}/void."""
+
+    actor: str
+    reason: str
 
 
 class RunTable(SQLModel, table=True):
@@ -267,6 +294,8 @@ class RunTable(SQLModel, table=True):
     workflow_id: str = Field(foreign_key="workflow.id")
     workflow_version: str
     project_id: str | None = Field(default=None, index=True)
+    initiator: str | None = None
+    purpose: str = "decision"
     status: str
     inputs: dict = Field(default_factory=dict, sa_column=Column(JSON))
     output: dict | None = Field(default=None, sa_column=Column(JSON))
@@ -276,6 +305,9 @@ class RunTable(SQLModel, table=True):
     review: dict | None = Field(default=None, sa_column=Column(JSON))
     workflow_snapshot: dict | None = Field(default=None, sa_column=Column(JSON))
     record_hash: str | None = None
+    voided_at: datetime | None = None
+    voided_by: str | None = None
+    void_reason: str | None = None
     # Everything needed to pick execution back up where it paused:
     # the node id, the live state dict, the clock cursor, and the index
     # into the topological order. Internal — never surfaced by the API.
@@ -300,6 +332,8 @@ class RunTable(SQLModel, table=True):
             workflowId=self.workflow_id,
             workflowVersion=self.workflow_version,
             projectId=self.project_id,
+            initiator=self.initiator,
+            purpose=(self.purpose or "decision"),  # type: ignore[arg-type]
             status=self.status,  # type: ignore[arg-type]
             inputs=self.inputs,
             output=output,
@@ -310,6 +344,9 @@ class RunTable(SQLModel, table=True):
             awaitingNodeId=awaiting_node_id,
             workflowSnapshot=snapshot,
             recordHash=self.record_hash,
+            voidedAt=self.voided_at,
+            voidedBy=self.voided_by,
+            voidReason=self.void_reason,
         )
 
     @classmethod
@@ -339,6 +376,8 @@ class RunTable(SQLModel, table=True):
             workflow_id=run.workflow_id,
             workflow_version=run.workflow_version,
             project_id=run.project_id,
+            initiator=run.initiator,
+            purpose=run.purpose,
             status=run.status,
             inputs=run.inputs,
             output=output_dict,
@@ -348,4 +387,7 @@ class RunTable(SQLModel, table=True):
             review=review_dict,
             workflow_snapshot=snapshot_dict,
             record_hash=run.record_hash,
+            voided_at=run.voided_at,
+            voided_by=run.voided_by,
+            void_reason=run.void_reason,
         )

@@ -13,10 +13,15 @@ import {
   PlayCircle,
   Settings,
   Network,
+  FolderKanban,
 } from "lucide-react";
+
+import type { ProjectSummary } from "@/lib/api";
+import { ProjectSwitcher } from "@/components/project-switcher";
 
 const NAV = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/projects", label: "Projects", icon: FolderKanban },
   { href: "/templates", label: "Templates", icon: FileStack },
   { href: "/tasks", label: "Tasks", icon: Sparkles },
   { href: "/workflows", label: "Workflows", icon: Workflow },
@@ -28,7 +33,13 @@ const NAV = [
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
-export function Sidebar() {
+export function Sidebar({
+  projects,
+  activeProjectId,
+}: {
+  projects: ProjectSummary[];
+  activeProjectId: string | null;
+}) {
   const pathname = usePathname();
 
   return (
@@ -41,6 +52,7 @@ export function Sidebar() {
           Regulatory AI workflows
         </div>
       </div>
+      <ProjectSwitcher projects={projects} activeId={activeProjectId} />
       <nav className="flex-1 p-3 space-y-1">
         {NAV.map(({ href, label, icon: Icon }) => {
           const active =

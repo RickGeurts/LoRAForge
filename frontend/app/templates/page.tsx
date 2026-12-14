@@ -1,10 +1,12 @@
 import { PageHeader } from "@/components/page-header";
 import { UseTemplateButton } from "@/components/use-template-button";
+import { getProjectScope } from "@/lib/active-project";
 import { api } from "@/lib/api";
 
 export default async function TemplatesPage() {
   let templates: Awaited<ReturnType<typeof api.templates>> = [];
   let error: string | null = null;
+  const { active } = await getProjectScope();
   try {
     templates = await api.templates();
   } catch (e) {
@@ -18,6 +20,11 @@ export default async function TemplatesPage() {
         description="Pre-built regulatory workflows. Clone a template to start a new workflow."
       />
       <section className="px-8 py-6 space-y-3 max-w-3xl">
+        <p className="text-xs text-zinc-500">
+          {active
+            ? `A clone lands in ${active.name}.`
+            : "No project selected: a clone lands outside any project. Pick one in the sidebar first."}
+        </p>
         {error ? (
           <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-900 p-4 text-sm text-amber-900 dark:text-amber-200">
             Backend unreachable — start the FastAPI server on :8001. ({error})
@@ -42,7 +49,7 @@ export default async function TemplatesPage() {
                 {t.description}
               </p>
               <div className="mt-4">
-                <UseTemplateButton templateId={t.id} />
+                <UseTemplateButton templateId={t.id} projectId={active?.id ?? null} />
               </div>
             </div>
           ))

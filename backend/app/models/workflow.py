@@ -64,6 +64,10 @@ class Workflow(BaseModel):
     name: str
     version: str
     description: str | None = None
+    # The project (workstream) this workflow belongs to. Not part of the
+    # executable graph, so it is not in the run's workflow snapshot; the
+    # run stores it separately as `projectId`.
+    project_id: str | None = PydanticField(default=None, alias="projectId")
     nodes: list[WorkflowNode] = PydanticField(default_factory=list)
     edges: list[WorkflowEdge] = PydanticField(default_factory=list)
     created_at: datetime = PydanticField(alias="createdAt")
@@ -79,6 +83,7 @@ class WorkflowTable(SQLModel, table=True):
     name: str
     version: str
     description: str | None = None
+    project_id: str | None = Field(default=None, index=True)
     nodes: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
     edges: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
     created_at: datetime
@@ -90,6 +95,7 @@ class WorkflowTable(SQLModel, table=True):
             name=self.name,
             version=self.version,
             description=self.description,
+            projectId=self.project_id,
             nodes=[WorkflowNode(**n) for n in self.nodes],
             edges=[WorkflowEdge(**e) for e in self.edges],
             createdAt=self.created_at,
@@ -103,6 +109,7 @@ class WorkflowTable(SQLModel, table=True):
             name=workflow.name,
             version=workflow.version,
             description=workflow.description,
+            project_id=workflow.project_id,
             nodes=[n.model_dump() for n in workflow.nodes],
             edges=[e.model_dump() for e in workflow.edges],
             created_at=workflow.created_at,

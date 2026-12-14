@@ -3,7 +3,9 @@ import { notFound } from "next/navigation";
 
 import { DeleteFailureOntologyButton } from "@/components/delete-failure-ontology-button";
 import { FailureOntologyEditor } from "@/components/failure-ontology-editor";
+import { MoveToProject } from "@/components/move-to-project";
 import { PageHeader } from "@/components/page-header";
+import { getProjectScope } from "@/lib/active-project";
 import { api } from "@/lib/api";
 
 export default async function FailureOntologyPage({
@@ -25,6 +27,7 @@ export default async function FailureOntologyPage({
     if (e instanceof Error && /404/.test(e.message)) notFound();
     throw e;
   }
+  const { projects } = await getProjectScope();
 
   return (
     <div className="flex flex-col">
@@ -39,7 +42,15 @@ export default async function FailureOntologyPage({
         >
           ← All failure ontologies
         </Link>
-        <DeleteFailureOntologyButton id={ontology.id} name={ontology.name} />
+        <div className="flex items-center gap-4">
+          <MoveToProject
+            kind="failure_ontology"
+            id={ontology.id}
+            projectId={ontology.projectId}
+            projects={projects}
+          />
+          <DeleteFailureOntologyButton id={ontology.id} name={ontology.name} />
+        </div>
       </div>
       <FailureOntologyEditor
         key={`${ontology.id}@${ontology.updatedAt}`}

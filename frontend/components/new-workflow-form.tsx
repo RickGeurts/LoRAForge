@@ -5,7 +5,13 @@ import { useRouter } from "next/navigation";
 
 import { api } from "@/lib/api";
 
-export function NewWorkflowForm() {
+export function NewWorkflowForm({
+  projectId,
+  projectName,
+}: {
+  projectId: string | null;
+  projectName: string | null;
+}) {
   const router = useRouter();
   const [name, setName] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -16,7 +22,7 @@ export function NewWorkflowForm() {
     setSubmitting(true);
     setError(null);
     try {
-      const workflow = await api.createBlankWorkflow(name.trim());
+      const workflow = await api.createBlankWorkflow(name.trim(), projectId);
       router.push(`/workflows/${workflow.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Create failed.");
@@ -30,7 +36,7 @@ export function NewWorkflowForm() {
       className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-950 flex items-end gap-3"
     >
       <label className="flex-1 text-xs uppercase tracking-wide text-zinc-500">
-        New workflow
+        New workflow{projectName ? ` in ${projectName}` : " (no project)"}
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}

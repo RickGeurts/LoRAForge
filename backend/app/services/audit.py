@@ -29,7 +29,7 @@ from app.models.workflow import Workflow
 
 # Bumped when the shape of the exported package changes, so a record
 # exported today is still interpretable against a future reader.
-AUDIT_SCHEMA_VERSION = "1.0"
+AUDIT_SCHEMA_VERSION = "1.1"
 
 
 def canonical_json(payload: Any) -> str:
@@ -85,7 +85,7 @@ def _run_core(run: Run) -> dict[str, Any]:
     record is re-hashed at that point. Everything here is evidence —
     inputs, the graph that ran, each step, the decision, the sign-off.
     """
-    return {
+    core: dict[str, Any] = {
         "id": run.id,
         "workflowId": run.workflow_id,
         "workflowVersion": run.workflow_version,
@@ -108,6 +108,11 @@ def _run_core(run: Run) -> dict[str, Any]:
         ),
         "startedAt": iso_utc(run.started_at),
     }
+    # Added with projects. Omitted when unset so records written before
+    # projects existed hash exactly as they did.
+    if run.project_id is not None:
+        core["projectId"] = run.project_id
+    return core
 
 
 def record_hash(run: Run) -> str:
@@ -274,6 +279,8 @@ def build_package(
                 iso_utc(run.finished_at) if run.finished_at else None
             ),
             "inputs": run.inputs,
+            # Frozen at run time; null for runs recorded before projects.
+            "projectId": run.project_id,
         },
         "integrity": verify(run),
         "reliability": _reliability(run),
@@ -361,6 +368,8 @@ def render_markdown(package: dict[str, Any]) -> str:
     lines.append(
         f"- **Workflow**: `{workflow['id']}` v{workflow['versionAtRun']}"
     )
+    if run.get("projectId"):
+        lines.append(f"- **Project**: `{run['projectId']}`")
     lines.append(f"- **Exported**: {_fmt_ts(package['exportedAt'])}")
     lines.append("")
 

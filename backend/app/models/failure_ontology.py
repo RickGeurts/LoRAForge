@@ -41,6 +41,9 @@ class FailureOntology(BaseModel):
     name: str
     description: str = ""
     version: str
+    # None = shared: any project's workflows may bind it. Otherwise only
+    # workflows in this project may.
+    project_id: str | None = PydanticField(default=None, alias="projectId")
     modes: list[FailureMode] = PydanticField(default_factory=list)
     created_at: datetime = PydanticField(alias="createdAt")
     updated_at: datetime = PydanticField(alias="updatedAt")
@@ -84,6 +87,7 @@ class FailureOntologyWrite(BaseModel):
     id: str | None = None
     name: str
     description: str = ""
+    project_id: str | None = PydanticField(default=None, alias="projectId")
     modes: list[FailureMode] = PydanticField(default_factory=list)
 
     model_config = {"populate_by_name": True}
@@ -96,6 +100,7 @@ class FailureOntologyTable(SQLModel, table=True):
     name: str
     description: str = ""
     version: str
+    project_id: str | None = Field(default=None, index=True)
     modes: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
     created_at: datetime
     updated_at: datetime
@@ -106,6 +111,7 @@ class FailureOntologyTable(SQLModel, table=True):
             name=self.name,
             description=self.description,
             version=self.version,
+            projectId=self.project_id,
             modes=[FailureMode(**m) for m in (self.modes or [])],
             createdAt=self.created_at,
             updatedAt=self.updated_at,
@@ -118,6 +124,7 @@ class FailureOntologyTable(SQLModel, table=True):
             name=ontology.name,
             description=ontology.description,
             version=ontology.version,
+            project_id=ontology.project_id,
             modes=[m.model_dump(mode="json") for m in ontology.modes],
             created_at=ontology.created_at,
             updated_at=ontology.updated_at,

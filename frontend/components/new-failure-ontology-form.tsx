@@ -5,9 +5,18 @@ import { useRouter } from "next/navigation";
 
 import { api } from "@/lib/api";
 
-export function NewFailureOntologyForm() {
+export function NewFailureOntologyForm({
+  projectId,
+  projectName,
+}: {
+  projectId: string | null;
+  projectName: string | null;
+}) {
   const router = useRouter();
   const [name, setName] = useState("");
+  // Owned by the active project by default: that's the "per project,
+  // per workflow context" vocabulary. Shared is the explicit choice.
+  const [shared, setShared] = useState(projectId === null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -20,6 +29,7 @@ export function NewFailureOntologyForm() {
       const created = await api.createFailureOntology({
         name: name.trim(),
         description: "",
+        projectId: shared ? null : projectId,
         modes: [],
       });
       router.push(`/failure-ontologies/${created.id}`);
@@ -48,6 +58,21 @@ export function NewFailureOntologyForm() {
       >
         {busy ? "Creating…" : "New ontology"}
       </button>
+      {projectId ? (
+        <label className="w-full inline-flex items-center gap-2 text-xs text-zinc-500">
+          <input
+            type="checkbox"
+            checked={shared}
+            onChange={(e) => setShared(e.target.checked)}
+            disabled={busy}
+          />
+          Share across all projects instead of keeping it in {projectName}
+        </label>
+      ) : (
+        <p className="w-full text-xs text-zinc-500">
+          No project selected: the ontology will be shared across all projects.
+        </p>
+      )}
       {error ? <p className="w-full text-sm text-red-700 dark:text-red-300">{error}</p> : null}
     </form>
   );

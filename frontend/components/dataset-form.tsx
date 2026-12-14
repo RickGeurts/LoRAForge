@@ -13,7 +13,13 @@ const SOURCE_TYPES: Array<{ value: DatasetSource; label: string }> = [
   { value: "external", label: "External system" },
 ];
 
-export function DatasetForm({ tasks }: { tasks: Task[] }) {
+export function DatasetForm({
+  tasks,
+  projectId,
+}: {
+  tasks: Task[];
+  projectId: string | null;
+}) {
   const router = useRouter();
   const [name, setName] = useState("");
   const [taskType, setTaskType] = useState<string>(tasks[0]?.id ?? "");
@@ -46,6 +52,7 @@ export function DatasetForm({ tasks }: { tasks: Task[] }) {
         labelColumn: labelColumn.trim() || "label",
         textColumn: textColumn.trim() || "excerpt",
         rationaleColumn: rationaleColumn.trim() || null,
+        projectId,
       });
       setName("");
       setSummary("");

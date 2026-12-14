@@ -74,6 +74,9 @@ export type Workflow = {
   name: string;
   version: string;
   description: string | null;
+  // The project (workstream) the workflow belongs to. Saving the graph
+  // never changes it; moves go through api.moveToProject.
+  projectId?: string | null;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   createdAt: string;
@@ -136,6 +139,8 @@ export type FailureOntology = {
   description: string;
   // Bumped by the backend whenever the vocabulary (not the layout) changes.
   version: string;
+  // null = shared: any project's workflows may bind it.
+  projectId: string | null;
   modes: FailureMode[];
   createdAt: string;
   updatedAt: string;
@@ -145,6 +150,8 @@ export type FailureOntologyWrite = {
   id?: string;
   name: string;
   description: string;
+  // Only read on create; ownership changes go through api.moveToProject.
+  projectId?: string | null;
   modes: FailureMode[];
 };
 
@@ -221,6 +228,8 @@ export type Run = {
   id: string;
   workflowId: string;
   workflowVersion: string;
+  // Frozen at run time. Null for runs recorded before projects existed.
+  projectId: string | null;
   status: RunStatus;
   inputs: Record<string, unknown>;
   output: {
@@ -288,6 +297,7 @@ export type AuditPackage = {
     startedAt: string;
     finishedAt: string | null;
     inputs: Record<string, unknown>;
+    projectId?: string | null;
   };
   integrity: AuditIntegrity;
   reliability: AuditReliability;
@@ -362,6 +372,7 @@ export type Dataset = {
   labelColumn: string;
   textColumn: string;
   rationaleColumn: string | null;
+  projectId: string | null;
   createdAt: string;
 };
 
@@ -374,7 +385,40 @@ export type DatasetCreate = {
   labelColumn?: string;
   textColumn?: string;
   rationaleColumn?: string | null;
+  projectId?: string | null;
 };
+
+// ---------------------------------------------------------------------
+// Projects: one regulatory workstream. Owns workflows, failure
+// ontologies and datasets; adapters and tasks are shared.
+// ---------------------------------------------------------------------
+
+export type Project = {
+  id: string;
+  name: string;
+  description: string;
+  context: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ProjectSummary = Project & {
+  counts: {
+    workflows: number;
+    failureOntologies: number;
+    datasets: number;
+    runs: number;
+  };
+};
+
+export type ProjectWrite = {
+  id?: string;
+  name: string;
+  description: string;
+  context: string;
+};
+
+export type ProjectItemKind = "workflow" | "failure_ontology" | "dataset";
 
 export type FineTuneStatus = "queued" | "running" | "completed" | "failed";
 
@@ -474,6 +518,9 @@ export type OllamaModel = {
   stub?: boolean;
 };
 
+const projectQuery = (projectId?: string | null, sep = "?") =>
+  projectId ? `${sep}project=${encodeURIComponent(projectId)}` : "";
+
 const json = (body: unknown): RequestInit => ({
   method: "POST",
   body: JSON.stringify(body),
@@ -483,9 +530,11 @@ export const api = {
   // Reads
   adapters: () => request<Adapter[]>("/adapters"),
   adapter: (id: string) => request<Adapter>(`/adapters/${id}`),
-  workflows: () => request<Workflow[]>("/workflows"),
+  workflows: (projectId?: string | null) =>
+    request<Workflow[]>(`/workflows${projectQuery(projectId)}`),
   workflow: (id: string) => request<Workflow>(`/workflows/${id}`),
-  runs: () => request<Run[]>("/runs"),
+  runs: (projectId?: string | null) =>
+    request<Run[]>(`/runs${projectQuery(projectId)}`),
   run: (id: string) => request<Run>(`/runs/${id}`),
   ollamaStatus: () => request<OllamaStatus>("/ollama/status"),
   ollamaModels: () => request<OllamaModel[]>("/ollama/models"),
@@ -499,9 +548,9 @@ export const api = {
 
   createWorkflow: (payload: Workflow) =>
     request<Workflow>("/workflows", json(payload)),
-  createBlankWorkflow: (name: string) =>
+  createBlankWorkflow: (name: string, projectId?: string | null) =>
     request<Workflow>(
-      `/workflows/blank?name=${encodeURIComponent(name)}`,
+      `/workflows/blank?name=${encodeURIComponent(name)}${projectQuery(projectId, "&")}`,
       { method: "POST" },
     ),
   replaceWorkflow: (id: string, payload: Workflow) =>
@@ -520,7 +569,8 @@ export const api = {
   auditUrl: (runId: string, format: "json" | "md") =>
     `${API_BASE_URL}/runs/${runId}/audit?format=${format}&download=true`,
 
-  datasets: () => request<Dataset[]>("/datasets"),
+  datasets: (projectId?: string | null) =>
+    request<Dataset[]>(`/datasets${projectQuery(projectId)}`),
   dataset: (id: string) => request<Dataset>(`/datasets/${id}`),
   createDataset: (payload: DatasetCreate) =>
     request<Dataset>("/datasets", json(payload)),
@@ -546,8 +596,10 @@ export const api = {
     requestVoid(`/finetune/${id}`, { method: "DELETE" }),
 
   templates: () => request<Template[]>("/templates"),
-  cloneTemplate: (id: string) =>
-    request<Workflow>(`/templates/${id}/clone`, { method: "POST" }),
+  cloneTemplate: (id: string, projectId?: string | null) =>
+    request<Workflow>(`/templates/${id}/clone${projectQuery(projectId)}`, {
+      method: "POST",
+    }),
 
   tasks: (group?: NodeGroup) =>
     request<Task[]>(`/tasks${group ? `?group=${group}` : ""}`),
@@ -578,7 +630,8 @@ export const api = {
   ) => request<Task>(`/tasks/${id}`, { ...json(payload), method: "PUT" }),
   deleteTask: (id: string) => requestVoid(`/tasks/${id}`, { method: "DELETE" }),
 
-  failureOntologies: () => request<FailureOntology[]>("/failure-ontologies"),
+  failureOntologies: (projectId?: string | null) =>
+    request<FailureOntology[]>(`/failure-ontologies${projectQuery(projectId)}`),
   failureOntology: (id: string) =>
     request<FailureOntology>(`/failure-ontologies/${id}`),
   failureOntologyStats: (id: string) =>
@@ -592,4 +645,16 @@ export const api = {
     }),
   deleteFailureOntology: (id: string) =>
     requestVoid(`/failure-ontologies/${id}`, { method: "DELETE" }),
+
+  projects: () => request<ProjectSummary[]>("/projects"),
+  project: (id: string) => request<ProjectSummary>(`/projects/${id}`),
+  createProject: (payload: ProjectWrite) =>
+    request<Project>("/projects", json(payload)),
+  updateProject: (id: string, payload: ProjectWrite) =>
+    request<Project>(`/projects/${id}`, { ...json(payload), method: "PUT" }),
+  deleteProject: (id: string) =>
+    requestVoid(`/projects/${id}`, { method: "DELETE" }),
+  // projectId null: no project (for a failure ontology, that means shared).
+  moveToProject: (kind: ProjectItemKind, id: string, projectId: string | null) =>
+    requestVoid("/projects/move", json({ kind, id, projectId })),
 };

@@ -17,6 +17,7 @@ from app.models.failure_ontology import (
     FailureOntology,
     FailureOntologyTable,
 )
+from app.models.project import DEFAULT_PROJECT_ID, Project, ProjectTable
 from app.models.run import Run, RunTable
 from app.models.task import Task, TaskTable
 from app.models.workflow import Workflow, WorkflowTable
@@ -340,6 +341,7 @@ def _mrel_clause_dataset() -> Dataset:
         ),
         rowCount=len(rows),
         rows=rows,
+        projectId=DEFAULT_PROJECT_ID,
         createdAt=_SEED_TS,
     )
 
@@ -441,6 +443,7 @@ def _seed_failure_ontologies() -> list[FailureOntology]:
                 "eligibility from its prospectus."
             ),
             version="1",
+            projectId=DEFAULT_PROJECT_ID,
             modes=[
                 FailureMode(id=i, parentId=p, label=label, description=d)
                 for i, p, label, d in _MREL_FAILURE_MODES
@@ -453,6 +456,7 @@ def _seed_failure_ontologies() -> list[FailureOntology]:
 
 def _seed_workflows() -> list[Workflow]:
     wf = mrel_eligibility(workflow_id="wf_mrel_template", ts=_SEED_TS)
+    wf.project_id = DEFAULT_PROJECT_ID
     docs_path = str(_SAMPLE_DOCS_DIR)
     for node in wf.nodes:
         if node.type == "document_handler":
@@ -483,6 +487,7 @@ def _seed_runs(workflows: list[Workflow]) -> list[RunTable]:
         id="run_001",
         workflowId=template.id,
         workflowVersion=template.version,
+        projectId=template.project_id,
         status=result.status,  # type: ignore[arg-type]
         inputs=inputs,
         output=result.output,
@@ -513,6 +518,7 @@ def _reconcile_datasets(session: Session) -> None:
     canonical = _mrel_clause_dataset()
     existing = session.get(DatasetTable, _MREL_CLAUSE_DATASET_ID)
     if existing is None:
+        _ensure_default_project(session)
         session.add(DatasetTable.from_api(canonical))
         return
 
@@ -673,17 +679,63 @@ def _migrate_legacy_workflow_nodes(session: Session) -> None:
             session.add(wf_row)
 
 
+def _default_project() -> Project:
+    return Project(
+        id=DEFAULT_PROJECT_ID,
+        name="Default project",
+        description=(
+            "Created when projects were introduced. Holds everything that "
+            "existed before; rename it or move items into new projects."
+        ),
+        context="",
+        createdAt=_SEED_TS,
+        updatedAt=_SEED_TS,
+    )
+
+
+def _adopt_into_default_project(session: Session) -> None:
+    """Give a database from before projects a home for its contents.
+
+    Runs once: only while the project table is empty. Workflows, failure
+    ontologies and datasets that have no project move into "Default
+    project". Runs are left as they are: stamping a project into an
+    existing run would change its record hash. They are attributed
+    through their workflow instead.
+
+    Later boots leave unassigned items alone: by then a missing project
+    is the analyst's choice (a shared failure ontology, for instance).
+    """
+    if session.exec(select(ProjectTable)).first() is not None:
+        return
+    session.add(ProjectTable.from_api(_default_project()))
+    for table in (WorkflowTable, FailureOntologyTable, DatasetTable):
+        for row in session.exec(select(table).where(table.project_id.is_(None))).all():  # type: ignore[attr-defined]
+            row.project_id = DEFAULT_PROJECT_ID
+            session.add(row)
+    session.flush()
+
+
+def _ensure_default_project(session: Session) -> None:
+    """Seeded items live in the default project; make sure it exists."""
+    if session.get(ProjectTable, DEFAULT_PROJECT_ID) is None:
+        session.add(ProjectTable.from_api(_default_project()))
+        session.flush()
+
+
 def seed_if_empty(session: Session) -> None:
     _write_sample_documents()
+    _adopt_into_default_project(session)
     _reconcile_tasks(session)
     if session.exec(select(AdapterTable)).first() is None:
         for adapter in _seed_adapters():
             session.add(AdapterTable.from_api(adapter))
     _reconcile_datasets(session)
     if session.exec(select(FailureOntologyTable)).first() is None:
+        _ensure_default_project(session)
         for ontology in _seed_failure_ontologies():
             session.add(FailureOntologyTable.from_api(ontology))
     if session.exec(select(WorkflowTable)).first() is None:
+        _ensure_default_project(session)
         for workflow in _seed_workflows():
             session.add(WorkflowTable.from_api(workflow))
     _migrate_legacy_workflow_nodes(session)

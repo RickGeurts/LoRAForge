@@ -3,13 +3,16 @@ import Link from "next/link";
 import { DeleteWorkflowButton } from "@/components/delete-workflow-button";
 import { NewWorkflowForm } from "@/components/new-workflow-form";
 import { PageHeader } from "@/components/page-header";
+import { ProjectScopeNote } from "@/components/project-scope-note";
+import { getProjectScope, projectName } from "@/lib/active-project";
 import { api } from "@/lib/api";
 
 export default async function WorkflowsPage() {
   let workflows: Awaited<ReturnType<typeof api.workflows>> = [];
   let error: string | null = null;
+  const { projects, active } = await getProjectScope();
   try {
-    workflows = await api.workflows();
+    workflows = await api.workflows(active?.id);
   } catch (e) {
     error = e instanceof Error ? e.message : "Unknown error";
   }
@@ -27,7 +30,8 @@ export default async function WorkflowsPage() {
           </div>
         ) : null}
 
-        <NewWorkflowForm />
+        <NewWorkflowForm projectId={active?.id ?? null} projectName={active?.name ?? null} />
+        <ProjectScopeNote active={active} what="workflows" />
 
         {error ? null : workflows.length === 0 ? (
           <p className="text-sm text-zinc-500">No workflows yet.</p>
@@ -47,6 +51,11 @@ export default async function WorkflowsPage() {
                       {w.name}
                     </h2>
                     <span className="text-xs text-zinc-500">v{w.version}</span>
+                    {active ? null : (
+                      <span className="text-xs text-zinc-500">
+                        · {projectName(projects, w.projectId)}
+                      </span>
+                    )}
                   </div>
                   <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
                     {w.description}

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { PageHeader } from "@/components/page-header";
 import { ReviewPanel, type TaggableStep } from "@/components/review-panel";
+import { getProjectScope, projectName } from "@/lib/active-project";
 import {
   api,
   type AuditPackage,
@@ -356,6 +357,7 @@ export default async function RunDetailPage({
       ];
     });
   }
+  const { projects } = await getProjectScope();
   const awaitingLabel =
     run.trace.find((e) => e.nodeId === run.awaitingNodeId)?.label ??
     "Human Review";
@@ -364,7 +366,9 @@ export default async function RunDetailPage({
     <div className="flex flex-col">
       <PageHeader
         title={`Run ${run.id}`}
-        description={`Workflow ${run.workflowId} · v${run.workflowVersion}`}
+        description={`Workflow ${run.workflowId} · v${run.workflowVersion}${
+          run.projectId ? ` · ${projectName(projects, run.projectId)}` : ""
+        }`}
       />
       <div className="px-8 pt-3 pb-2 flex items-center justify-between">
         <Link

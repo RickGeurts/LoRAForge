@@ -26,6 +26,7 @@ class Dataset(BaseModel):
     rationale_column: str | None = PydanticField(
         default="rationale", alias="rationaleColumn"
     )
+    project_id: str | None = PydanticField(default=None, alias="projectId")
     created_at: datetime = PydanticField(alias="createdAt")
 
     model_config = {"populate_by_name": True}
@@ -44,6 +45,7 @@ class DatasetTable(SQLModel, table=True):
     label_column: str = "label"
     text_column: str = "excerpt"
     rationale_column: str | None = "rationale"
+    project_id: str | None = Field(default=None, index=True)
     created_at: datetime
 
     def to_api(self) -> Dataset:
@@ -58,6 +60,7 @@ class DatasetTable(SQLModel, table=True):
             labelColumn=self.label_column or "label",
             textColumn=self.text_column or "excerpt",
             rationaleColumn=self.rationale_column,
+            projectId=self.project_id,
             createdAt=self.created_at,
         )
 
@@ -74,5 +77,6 @@ class DatasetTable(SQLModel, table=True):
             label_column=dataset.label_column,
             text_column=dataset.text_column,
             rationale_column=dataset.rationale_column,
+            project_id=dataset.project_id,
             created_at=dataset.created_at,
         )

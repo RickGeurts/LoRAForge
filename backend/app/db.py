@@ -28,7 +28,10 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "resume_state": "JSON DEFAULT NULL",
         "workflow_snapshot": "JSON DEFAULT NULL",
         "record_hash": "TEXT DEFAULT NULL",
+        "project_id": "TEXT DEFAULT NULL",
     },
+    "workflow": {"project_id": "TEXT DEFAULT NULL"},
+    "failure_ontology": {"project_id": "TEXT DEFAULT NULL"},
     "finetune_run": {
         "training_pairs": "JSON DEFAULT '[]'",
         "progress": "REAL DEFAULT 0.0",
@@ -49,6 +52,7 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "label_column": "TEXT DEFAULT 'label'",
         "text_column": "TEXT DEFAULT 'excerpt'",
         "rationale_column": "TEXT DEFAULT 'rationale'",
+        "project_id": "TEXT DEFAULT NULL",
     },
 }
 
@@ -75,6 +79,7 @@ def init_db() -> None:
     from app.models.dataset import DatasetTable  # noqa: F401
     from app.models.failure_ontology import FailureOntologyTable  # noqa: F401
     from app.models.finetune import FineTuneRunTable  # noqa: F401
+    from app.models.project import ProjectTable  # noqa: F401
     from app.models.run import RunTable  # noqa: F401
     from app.models.task import TaskTable  # noqa: F401
     from app.models.workflow import WorkflowTable  # noqa: F401

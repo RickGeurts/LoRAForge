@@ -65,6 +65,7 @@ App at http://localhost:3000. Pages hit the FastAPI backend at `http://127.0.0.1
 | Adapter-bound AI nodes routed through HF + LoRA when weights exist | ✅ real |
 | Audit trail with per-epoch accuracy/F1 on held-out validation split | ✅ real |
 | React Flow workflow editor | ✅ real |
+| Projects: workflows, failure ontologies and datasets grouped per workstream, sidebar project switcher, runs frozen to their project | ✅ real |
 
 ## License
 

@@ -27,6 +27,7 @@ If the backend is down the pages degrade gracefully with an inline notice.
 ## Pages
 
 - `/` — Dashboard
+- `/projects`, `/projects/[id]` — Projects (workstreams) and a project overview. The sidebar's project switcher (cookie `lf_project`) scopes the Dashboard, Workflows, Runs, Datasets and Failure ontologies lists, and the create forms put new items in that project.
 - `/templates` — Workflow templates
 - `/workflows`, `/workflows/[id]` — Workflow list + visual editor (React Flow)
 - `/adapters` — Adapter registry (with delete)

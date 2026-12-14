@@ -34,6 +34,7 @@ Everything below is real, not mocked:
 - Real QLoRA fine-tuning (classifier and generator tasks, accuracy/F1 or ROUGE-L) with live progress.
 - Audit record per run: frozen workflow snapshot, verbatim prompts + hashes, document hashes, per-step evidence, reviewer sign-off, record hash. Export via `GET /runs/{id}/audit`.
 - Failure ontologies: a versioned failure-mode tree per ontology, bound to workflow nodes (optionally scoped to branches), drawn as a mind map. At Human Review the reviewer tags the steps they disagree with; the tags are hashed into the audit record and the map shows tag counts per step.
+- Projects: one per regulatory workstream. A project owns workflows, failure ontologies and datasets (adapters and tasks stay shared); a node may only bind its own project's or a shared failure ontology. Runs freeze `projectId` into the record hash (only when set). A sidebar switcher scopes the lists and create forms. Moves go through `POST /projects/move`; saving a workflow or ontology never changes its project.
 - React Flow workflow editor in a Next.js frontend.
 
 Out of scope here: document acquisition. The prospectus crawler lives in the

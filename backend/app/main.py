@@ -25,6 +25,7 @@ from app.routers import (
 from app.services.dataset_versions import backfill_datasets
 from app.services.ledger import backfill_runs
 from app.services.seed import seed_if_empty
+from app.services.task_versions import backfill as backfill_tasks
 
 
 @asynccontextmanager
@@ -32,6 +33,9 @@ async def lifespan(app: FastAPI):
     init_db()
     with Session(engine) as session:
         seed_if_empty(session)
+        # Tasks from before versions: each becomes a published v1, so
+        # dataset versions and adapters below can pin it.
+        backfill_tasks(session)
         # Runs recorded before the ledger existed (and seeded runs) enter
         # the chain here, marked as backfilled.
         backfill_runs(session)

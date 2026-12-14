@@ -217,6 +217,22 @@ def _seed_tasks() -> list[Task]:
             defaultBaseModel="llama3.1:8b",
             kind="classifier",
             labels=["eligible", "not_eligible"],
+            labelDefinitions={
+                "eligible": (
+                    "Counts towards MREL: unsecured, subordinated or senior "
+                    "non-preferred, at least one year to first call, issued by "
+                    "the resolution entity."
+                ),
+                "not_eligible": (
+                    "Fails at least one condition: secured, under one year to "
+                    "first call, or third-country law without bail-in recognition."
+                ),
+            },
+            labelAliases={
+                "eligible": ["mrel eligible"],
+                "not_eligible": ["not eligible", "ineligible", "non eligible"],
+            },
+            positiveLabel="eligible",
             builtin=True,
             createdAt=_SEED_TS,
             updatedAt=_SEED_TS,
@@ -682,29 +698,23 @@ def _reconcile_datasets(session: Session) -> None:
 
 
 def _reconcile_tasks(session: Session) -> None:
-    # Insert any builtin task that's missing, and upgrade prompt templates
-    # that still match a known-old default. User edits are preserved
-    # (anything off the upgradable allow-list is left alone).
+    # Insert any builtin task that's missing. Before a task has versions,
+    # upgrade a prompt template that still matches a known-old default.
+    # Once versions exist the task row is the analyst's working copy and is
+    # never touched here: an edit (labels included) used to be reset to
+    # the seed at every restart, silently.
+    from app.services.task_versions import latest
+
     for task in _seed_tasks():
         existing = session.get(TaskTable, task.id)
         if existing is None:
             session.add(TaskTable.from_api(task))
             continue
-        dirty = False
+        if latest(session, task.id) is not None:
+            continue
         upgrade_from = _UPGRADABLE_PROMPTS.get(task.id, set())
         if existing.prompt_template in upgrade_from:
             existing.prompt_template = task.prompt_template
-            dirty = True
-        # kind + labels are identity for the task — built-in tasks always
-        # reflect the seed. User-defined tasks (builtin=False) are skipped.
-        if existing.builtin and (
-            existing.kind != task.kind
-            or list(existing.labels or []) != list(task.labels or [])
-        ):
-            existing.kind = task.kind
-            existing.labels = list(task.labels or [])
-            dirty = True
-        if dirty:
             existing.updated_at = _SEED_TS
             session.add(existing)
 

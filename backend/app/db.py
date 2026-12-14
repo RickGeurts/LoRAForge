@@ -57,10 +57,19 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
     "adapter": {
         "weights_path": "TEXT DEFAULT NULL",
         "weights_sha256": "TEXT DEFAULT NULL",
+        "task_version": "INTEGER DEFAULT NULL",
+        "task_hash": "TEXT DEFAULT NULL",
     },
     "task": {
         "kind": "TEXT DEFAULT 'generator'",
         "labels": "JSON DEFAULT '[]'",
+        "label_definitions": "JSON DEFAULT '{}'",
+        "label_aliases": "JSON DEFAULT '{}'",
+        "positive_label": "TEXT DEFAULT NULL",
+        "unmatched_answer": "TEXT DEFAULT 'review'",
+        "archived_at": "DATETIME DEFAULT NULL",
+        "archived_by": "TEXT DEFAULT NULL",
+        "archive_reason": "TEXT DEFAULT NULL",
     },
     # NB: one entry per table — a second "dataset" key would silently
     # shadow this one and drop its patches.
@@ -103,7 +112,7 @@ def init_db() -> None:
     from app.models.ledger import LedgerEntryTable  # noqa: F401
     from app.models.project import ProjectTable  # noqa: F401
     from app.models.run import RunTable  # noqa: F401
-    from app.models.task import TaskTable  # noqa: F401
+    from app.models.task import TaskTable, TaskVersionTable  # noqa: F401
     from app.models.workflow import WorkflowTable  # noqa: F401
 
     SQLModel.metadata.create_all(engine)

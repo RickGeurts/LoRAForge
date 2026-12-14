@@ -8,6 +8,7 @@ from sqlmodel import Session, select
 from app.db import get_session
 from app.models.adapter import AdapterTable
 from app.models.failure_ontology import FailureOntologyTable
+from app.services import task_versions
 from app.services import failure_layers
 from app.models.run import (
     FailureTag,
@@ -20,7 +21,6 @@ from app.models.run import (
     TraceEntry,
     VoidRequest,
 )
-from app.models.task import TaskTable
 from app.models.workflow import WorkflowTable
 from app.routers.projects import run_in_project
 from app.services import audit, ledger
@@ -171,9 +171,9 @@ def create_run(
     adapters = {
         row.id: row.to_api() for row in session.exec(select(AdapterTable)).all()
     }
-    tasks = {
-        row.id: row.to_api() for row in session.exec(select(TaskTable)).all()
-    }
+    # Latest published version per task, plus every version for nodes
+    # that pin one (see services/task_versions.registry).
+    tasks = task_versions.registry(session)
     # Mint the id up front so Transformer artifacts can stamp the run id
     # into their filenames at execution time.
     run_id = f"run_{uuid.uuid4().hex[:12]}"
@@ -323,7 +323,7 @@ def review_run(
         adapters = {
             r.id: r.to_api() for r in session.exec(select(AdapterTable)).all()
         }
-        tasks = {r.id: r.to_api() for r in session.exec(select(TaskTable)).all()}
+        tasks = task_versions.registry(session)
         result = execute_workflow(
             workflow,
             row.inputs or {},

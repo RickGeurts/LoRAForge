@@ -713,7 +713,10 @@ def _checks(result: RecipeResult, recipe: Recipe, task: Task | None) -> None:
         checks.append(Check("fail", f"Text column {roles.text!r} is not in the rows."))
     if task is not None and task.prompt_template:
         missing = sorted(
-            {n for n in template_fields(task.prompt_template) if n != "document" and n not in columns}
+            {
+                n for n in template_fields(task.prompt_template)
+                if n not in ("document", "labels", "label_definitions") and n not in columns
+            }
         )
         if missing:
             # Fine-tuning fills these from the text column (see

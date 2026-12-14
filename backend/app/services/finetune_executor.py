@@ -289,7 +289,9 @@ def _negative_windows(
     return out
 
 
-def _prompt_inputs(template: str, row: dict[str, Any], text: str) -> _PermissiveInputs:
+def _prompt_inputs(
+    template: str, row: dict[str, Any], text: str, task: Task | None = None
+) -> _PermissiveInputs:
     """Values for the task's prompt: the row's own fields, and the text
     column for every prompt variable the row doesn't have.
 
@@ -301,10 +303,18 @@ def _prompt_inputs(template: str, row: dict[str, Any], text: str) -> _Permissive
     """
     from app.services.dataset_recipe import template_fields
 
+    from app.services.task_contract import prompt_values
+
     inputs = _PermissiveInputs(row)
     inputs.setdefault("document", text)
+    # {labels} / {label_definitions} come from the task, exactly as the
+    # workflow fills them at run time, so training and inference prompts
+    # match.
+    task_values = prompt_values(task)
+    for key, value in task_values.items():
+        inputs.setdefault(key, value)
     for name in template_fields(template):
-        if name not in row:
+        if name not in inputs:
             inputs[name] = text
     return inputs
 
@@ -378,7 +388,7 @@ def materialise(
                 skipped_missing += 1
             continue
 
-        format_inputs = _prompt_inputs(task.prompt_template, row, document)
+        format_inputs = _prompt_inputs(task.prompt_template, row, document, task)
         prompt = task.prompt_template.format_map(format_inputs)
         rationale = ""
         if rationale_col:
@@ -426,7 +436,7 @@ def _explode_document_row(
 
     def _pair(start: int, end: int, completion: str, suffix: str) -> TrainingPair:
         excerpt = document[start:end]
-        format_inputs = _prompt_inputs(task.prompt_template, {**row, text_col: excerpt}, excerpt)
+        format_inputs = _prompt_inputs(task.prompt_template, {**row, text_col: excerpt}, excerpt, task)
         format_inputs["document"] = excerpt
         return TrainingPair(
             rowId=f"{row_id}#{suffix}" if row_id else None,

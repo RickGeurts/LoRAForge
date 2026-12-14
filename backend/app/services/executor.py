@@ -30,6 +30,7 @@ from app.models.run import (
 )
 from app.models.task import Task
 from app.models.workflow import Workflow, WorkflowEdge, WorkflowNode
+from app.services import task_contract
 from app.services import (
     audit,
     clause_extractor,
@@ -329,10 +330,18 @@ def _task_fingerprint(task: Task | None) -> tuple[str | None, str | None]:
     return task.id, audit.sha256_text(task.prompt_template or "")
 
 
-def _render_prompt(template: str, state: dict[str, Any]) -> str:
-    """Render a task template against run state, tolerating absent keys."""
+def _render_prompt(
+    template: str, state: dict[str, Any], task: Task | None = None
+) -> str:
+    """Render a task template against run state, tolerating absent keys.
+
+    {labels} and {label_definitions} come from the task's own label table,
+    so the model reads the definitions the reviewer sees.
+    """
     format_inputs = _PermissiveInputs(state)
     format_inputs.setdefault("document", "the input document")
+    for key, value in task_contract.prompt_values(task).items():
+        format_inputs.setdefault(key, value)
     return template.format_map(format_inputs)
 
 
@@ -421,7 +430,7 @@ def _run_hf_node(
             task=task,
         )
 
-    prompt = _render_prompt(template, inputs)
+    prompt = _render_prompt(template, inputs, task)
 
     from app.services import hf_inference
 
@@ -514,7 +523,7 @@ def _run_ai_node(
         )
 
     chunk_chars, overlap = _chunk_params(node)
-    prompt = _render_prompt(template, inputs)
+    prompt = _render_prompt(template, inputs, task)
     chunk_key = _oversized_input(template, inputs, prompt, chunk_chars)
     if chunk_key is not None:
         return _run_ai_node_chunked(
@@ -689,7 +698,7 @@ def _run_ai_node_chunked(
 
     for idx, chunk in enumerate(chunks, start=1):
         chunk_inputs = {**inputs, chunk_key: chunk}
-        prompt = _render_prompt(template, chunk_inputs)
+        prompt = _render_prompt(template, chunk_inputs, task)
         result = ollama_client.generate(
             prompt, system=_AI_SYSTEM_PROMPT, model=model
         )
@@ -1587,6 +1596,20 @@ def execute_workflow(
         # in node.config.task_id — the user picks any compatible Task in
         # the drawer, decoupled from node.type.
         task = _resolve_task_for_node(node, tasks)
+        if node.group == "ai":
+            task_block = _task_gate(node, task, adapter, purpose)
+            if task_block is not None:
+                return _blocked_result(
+                    node, trace, cursor, task_block,
+                    evidence={
+                        "taskId": task.id if task else (node.config or {}).get("task_id"),
+                        "taskVersion": task.version if task else _pinned_task_version(node),
+                        "adapterTaskVersion": adapter.task_version if adapter else None,
+                    },
+                    downstream=[n.id for n in ordered[index + 1 :]],
+                    adapter_id=adapter_id,
+                    adapter_version=adapter_version,
+                )
 
         if (
             node.group == "ai"
@@ -1629,6 +1652,9 @@ def execute_workflow(
                 status="ok",
                 task=task,
             )
+
+        if node.group == "ai":
+            _apply_answer_contract(step, task)
 
         if step.blocked is not None:
             return _blocked_result(
@@ -1842,10 +1868,107 @@ def _resolve_task_for_node(
     """
     if node.type in _AI_GENERIC_TYPES:
         task_id = (node.config or {}).get("task_id")
-        if isinstance(task_id, str) and task_id:
-            return tasks.get(task_id)
+        if not (isinstance(task_id, str) and task_id):
+            return None
+    else:
+        task_id = node.type
+    pinned = _pinned_task_version(node)
+    if pinned is not None:
+        # A node that pins a version gets exactly that version or nothing;
+        # _task_gate stops the run when it is missing.
+        return tasks.get(f"{task_id}@{pinned}")
+    return tasks.get(task_id)
+
+
+def _pinned_task_version(node: WorkflowNode) -> int | None:
+    raw = (node.config or {}).get("task_version")
+    if isinstance(raw, bool):
         return None
-    return tasks.get(node.type)
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw.strip())
+    return None
+
+
+def _task_gate(
+    node: WorkflowNode,
+    task: Task | None,
+    adapter: Adapter | None,
+    purpose: str,
+) -> str | None:
+    """Why this AI step may not run with its task, or None.
+
+    Fails closed in three cases: the node pins a task version that does
+    not exist; a decision run would use a task that was never published;
+    a bound adapter was trained for a different task version than the
+    one this step uses.
+    """
+    pinned = _pinned_task_version(node)
+    if pinned is not None and task is None:
+        task_id = (node.config or {}).get("task_id") or node.type
+        return (
+            f"The step pins task {task_id!r} v{pinned}, which does not exist, "
+            "so what the step should be asked cannot be identified."
+        )
+    if task is None:
+        return None
+    if purpose != "test" and task.draft and task.published_version is None:
+        return (
+            f"Task {task.id!r} has never been published. Decision runs use "
+            "published task versions only (a test run may use the draft)."
+        )
+    if (
+        adapter is not None
+        and adapter.task_version is not None
+        and task.version is not None
+        and adapter.task_version != task.version
+    ):
+        return (
+            f"Adapter {adapter.id} v{adapter.version} was trained for task "
+            f"{task.id!r} v{adapter.task_version}, but this step uses "
+            f"v{task.version}. Pin the node to v{adapter.task_version} or "
+            "train an adapter for the new version."
+        )
+    return None
+
+
+def _apply_answer_contract(step: AiStep, task: Task | None) -> None:
+    """Record the task version and, for a classifier, which label the
+    answer gives. An answer that names no label is handled as the task
+    says: sent to review, stopped, or recorded as unknown."""
+    if task is None:
+        return
+    evidence = dict(step.evidence or {})
+    if task.version is not None and task.content_hash:
+        evidence["task"] = {"version": task.version, "hash": task.content_hash}
+    labels = task_contract.clean_labels(task.labels)
+    if (
+        task.kind == "classifier"
+        and labels
+        and step.status == "ok"
+        and not step.synthetic
+        and step.blocked is None
+    ):
+        matched = task_contract.match_label(task, _strip_adapter_prefix(step.summary))
+        answer: dict[str, Any] = {"matched": matched, "labels": labels}
+        if matched is None:
+            policy = task.unmatched_answer
+            answer["unmatched"] = policy
+            if policy == "unknown":
+                answer["matched"] = "unknown"
+            elif policy == "fail":
+                step.status = "error"
+                step.blocked = (
+                    f"The answer names none of task {task.id!r}'s labels "
+                    f"({', '.join(labels)}), and the task says to stop."
+                )
+            else:
+                step.status = "warn"
+                step.summary = "[answer matches no label] " + step.summary
+        evidence["answer"] = answer
+    if evidence:
+        step.evidence = evidence
 
 
 def _safe_filename_segment(value: str) -> str:

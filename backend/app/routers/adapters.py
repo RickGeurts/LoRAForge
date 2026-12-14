@@ -20,7 +20,7 @@ from app.models.dataset_version import DatasetVersionTable
 from app.models.finetune import FineTuneRunTable
 from app.models.ledger import LedgerEntry
 from app.models.run import RunTable
-from app.services import audit, dataset_versions, ledger, model_identity
+from app.services import audit, dataset_versions, ledger, model_identity, task_versions
 
 router = APIRouter(prefix="/adapters", tags=["adapters"])
 
@@ -51,9 +51,28 @@ class StatusChange(BaseModel):
 
 def adapter_fingerprint(adapter: Adapter) -> str:
     """sha256 over what an adapter is, for its ledger entries."""
-    return audit.sha256_text(
-        audit.canonical_json(adapter.model_dump(by_alias=True, mode="json"))
-    )
+    data = adapter.model_dump(by_alias=True, mode="json")
+    # Added with task versions; left out when unset so adapters from
+    # before then fingerprint exactly as they did.
+    for key in ("taskVersion", "taskHash"):
+        if data.get(key) is None:
+            data.pop(key, None)
+    return audit.sha256_text(audit.canonical_json(data))
+
+
+def _pin_task_version(session: Session, adapter: Adapter) -> None:
+    """Fill the task hash from the version the adapter names (never from
+    the client), or refuse a version that does not exist."""
+    if adapter.task_version is None:
+        adapter.task_hash = None
+        return
+    version = task_versions.get_version(session, adapter.task_type, adapter.task_version)
+    if version is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Task {adapter.task_type!r} has no published v{adapter.task_version}.",
+        )
+    adapter.task_hash = version.content_hash
 
 
 def _cited_by_runs(session: Session, adapter_id: str) -> bool:
@@ -160,6 +179,7 @@ def create_adapter(
         )
     # The weights hash is computed here, never taken from the client.
     payload.weights_sha256 = model_identity.weights_sha256(payload.weights_path)
+    _pin_task_version(session, payload)
     row = AdapterTable.from_api(payload)
     session.add(row)
     session.commit()
@@ -208,8 +228,10 @@ def replace_adapter(
                 ),
             )
         payload.weights_sha256 = current.weights_sha256
+        payload.task_hash = current.task_hash
     else:
         payload.weights_sha256 = model_identity.weights_sha256(payload.weights_path)
+        _pin_task_version(session, payload)
     session.delete(existing)
     session.flush()
     new_row = AdapterTable.from_api(payload)

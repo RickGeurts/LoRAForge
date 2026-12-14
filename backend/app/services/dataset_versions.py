@@ -24,7 +24,7 @@ from sqlmodel import Session, select
 
 from app.models.dataset import Dataset, DatasetTable
 from app.models.dataset_version import DatasetVersionTable
-from app.models.task import Task, TaskTable
+from app.models.task import Task
 from app.services import audit, ledger
 from app.services.dataset_recipe import (
     ColumnRoles,
@@ -33,7 +33,11 @@ from app.services.dataset_recipe import (
     apply_recipe,
 )
 
-DATASET_HASH_SCHEME = "dataset-v1"
+# dataset-v2: the label part names a published task version and its hash
+# instead of copying the label list. Versions frozen under dataset-v1 keep
+# verifying under v1; the scheme is read off the shape of `labels`.
+DATASET_HASH_SCHEME = "dataset-v2"
+_LEGACY_HASH_SCHEME = "dataset-v1"
 # Suffix the generator windowing adds to a pair's row id (finetune_executor).
 _WINDOW_SUFFIX = re.compile(r"#[wn]\d+$")
 # How many excluded rows a stored report keeps. The funnel counts all of
@@ -50,18 +54,26 @@ def _now() -> datetime:
 
 
 def _task(session: Session, task_id: str | None) -> Task | None:
-    if not task_id:
-        return None
-    row = session.get(TaskTable, task_id)
-    return row.to_api() if row is not None else None
+    """The task's latest published version (the working copy for a task
+    never published): labels are checked and pinned against it."""
+    from app.services import task_versions
+
+    return task_versions.published(session, task_id)
 
 
 def labels_snapshot(task: Task | None, task_id: str | None) -> dict[str, Any]:
     """What a version's hash records about the labels it was built for.
 
-    Kept in one place on purpose: if tasks gain versions, this becomes
-    {taskId, taskVersion, taskHash} and nothing else here changes.
+    A published task version is pinned by number and content hash. A task
+    that was never published (or is missing) keeps the older shape, with
+    the label list itself, hashed under dataset-v1.
     """
+    if task is not None and task.version is not None and task.content_hash:
+        return {
+            "taskId": task.id,
+            "taskVersion": task.version,
+            "taskHash": task.content_hash,
+        }
     if task is None:
         return {"taskId": task_id, "kind": None, "labels": []}
     return {
@@ -81,10 +93,11 @@ def content_hash(
     roles: dict[str, Any],
     labels: dict[str, Any],
 ) -> str:
+    scheme = DATASET_HASH_SCHEME if "taskVersion" in (labels or {}) else _LEGACY_HASH_SCHEME
     return audit.sha256_text(
         audit.canonical_json(
             {
-                "scheme": DATASET_HASH_SCHEME,
+                "scheme": scheme,
                 "rows": rows,
                 "splits": splits,
                 "roles": roles,

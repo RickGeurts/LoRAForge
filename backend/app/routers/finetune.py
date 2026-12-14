@@ -23,7 +23,7 @@ from app.models.finetune import (
     FineTuneRunCreate,
     FineTuneRunTable,
 )
-from app.models.task import TaskTable
+from app.services import task_versions
 from app.services import dataset_versions as dv
 from app.services.finetune_executor import execute_finetune
 from app.services.real_finetune import (
@@ -166,6 +166,21 @@ def _update_run(run_id: str, **fields: Any) -> None:
         session.commit()
 
 
+def _training_task(session: Session, task_id: str, version_id: str | None):
+    """The task version a fine-tune trains for: the one the dataset version
+    pinned, else the latest published version."""
+    from app.models.dataset_version import DatasetVersionTable
+
+    if version_id:
+        version = session.get(DatasetVersionTable, version_id)
+        pinned = (version.labels or {}).get("taskVersion") if version else None
+        if isinstance(pinned, int):
+            task = task_versions.at_version(session, task_id, pinned)
+            if task is not None:
+                return task
+    return task_versions.published(session, task_id)
+
+
 def _run_in_thread(run_id: str, payload: FineTuneRunCreate) -> None:
     try:
         _update_run(run_id, status="running")
@@ -175,8 +190,7 @@ def _run_in_thread(run_id: str, payload: FineTuneRunCreate) -> None:
                 session, payload.dataset_id, payload.dataset_version_id
             )
             dataset = data.dataset
-            task_row = session.get(TaskTable, dataset.task_type)
-            task = task_row.to_api() if task_row is not None else None
+            task = _training_task(session, dataset.task_type, data.version_id)
 
         on_progress = lambda fields: _update_run(run_id, **fields)  # noqa: E731
 
@@ -205,6 +219,11 @@ def _run_in_thread(run_id: str, payload: FineTuneRunCreate) -> None:
         # counters from the placeholder so completed runs still show
         # "step N/N — epoch K/K" instead of zeros.
         run.id = run_id
+        # The adapter is pinned to the task version it learned: a workflow
+        # step that binds it must use the same version.
+        if task is not None and task.version is not None:
+            adapter.task_version = task.version
+            adapter.task_hash = task.content_hash
         run.dataset_version_id = data.version_id
         run.dataset_version = data.version
         run.dataset_hash = data.content_hash

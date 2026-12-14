@@ -36,7 +36,12 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "void_reason": "TEXT DEFAULT NULL",
     },
     "workflow": {"project_id": "TEXT DEFAULT NULL"},
-    "failure_ontology": {"project_id": "TEXT DEFAULT NULL"},
+    "failure_ontology": {
+        "project_id": "TEXT DEFAULT NULL",
+        "extends_id": "TEXT DEFAULT NULL",
+        "extends_version": "TEXT DEFAULT NULL",
+        "inherited_layout": "JSON DEFAULT '{}'",
+    },
     "finetune_run": {
         "training_pairs": "JSON DEFAULT '[]'",
         "progress": "REAL DEFAULT 0.0",
@@ -90,7 +95,10 @@ def init_db() -> None:
     from app.models.adapter import AdapterTable  # noqa: F401
     from app.models.dataset import DatasetTable  # noqa: F401
     from app.models.dataset_version import DatasetVersionTable  # noqa: F401
-    from app.models.failure_ontology import FailureOntologyTable  # noqa: F401
+    from app.models.failure_ontology import (  # noqa: F401
+        FailureOntologyTable,
+        FailureOntologyVersionTable,
+    )
     from app.models.finetune import FineTuneRunTable  # noqa: F401
     from app.models.ledger import LedgerEntryTable  # noqa: F401
     from app.models.project import ProjectTable  # noqa: F401

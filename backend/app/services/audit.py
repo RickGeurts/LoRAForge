@@ -562,9 +562,14 @@ def render_markdown(package: dict[str, Any]) -> str:
             lines.append("- Failure modes tagged by the reviewer:")
             for tag in tags:
                 path = " → ".join(tag.get("modePath") or [tag["modeLabel"]])
+                base = (
+                    f" on generic `{tag['baseOntologyId']}` v{tag['baseOntologyVersion']}"
+                    if tag.get("baseOntologyId")
+                    else ""
+                )
                 lines.append(
                     f"  - {tag['nodeLabel']}: {path} "
-                    f"(ontology `{tag['ontologyId']}` v{tag['ontologyVersion']})"
+                    f"(ontology `{tag['ontologyId']}` v{tag['ontologyVersion']}{base})"
                 )
         lines.extend(_review_gate_lines(review))
         lines.append("")

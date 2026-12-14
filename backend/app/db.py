@@ -22,6 +22,8 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "trace": "JSON DEFAULT '[]'",
         "review": "JSON DEFAULT NULL",
         "resume_state": "JSON DEFAULT NULL",
+        "workflow_snapshot": "JSON DEFAULT NULL",
+        "record_hash": "TEXT DEFAULT NULL",
     },
     "finetune_run": {
         "training_pairs": "JSON DEFAULT '[]'",
@@ -32,12 +34,6 @@ _COLUMN_PATCHES: dict[str, dict[str, str]] = {
         "error": "TEXT DEFAULT NULL",
     },
     "adapter": {"weights_path": "TEXT DEFAULT NULL"},
-    "crawl_source": {"relevance_floor": "REAL DEFAULT 0.25"},
-    "crawl_candidate": {"instrument_classes": "JSON DEFAULT '[]'"},
-    "source_candidate": {
-        "superseded_by_url": "TEXT DEFAULT NULL",
-        "supplied_by_reviewer": "BOOLEAN DEFAULT 0",
-    },
     "task": {
         "kind": "TEXT DEFAULT 'generator'",
         "labels": "JSON DEFAULT '[]'",
@@ -72,17 +68,7 @@ def _apply_column_patches() -> None:
 def init_db() -> None:
     # Import table models so SQLModel.metadata sees them before create_all.
     from app.models.adapter import AdapterTable  # noqa: F401
-    from app.models.crawl import (  # noqa: F401
-        CandidateTable,
-        CrawlRunTable,
-        CrawlSourceTable,
-    )
     from app.models.dataset import DatasetTable  # noqa: F401
-    from app.models.institution import (  # noqa: F401
-        DiscoveryRunTable,
-        InstitutionTable,
-        SourceCandidateTable,
-    )
     from app.models.finetune import FineTuneRunTable  # noqa: F401
     from app.models.run import RunTable  # noqa: F401
     from app.models.task import TaskTable  # noqa: F401

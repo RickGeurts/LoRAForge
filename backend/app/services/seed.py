@@ -273,53 +273,6 @@ def _seed_tasks() -> list[Task]:
             updatedAt=_SEED_TS,
         ),
         Task(
-            id="spider_relevance",
-            name="Document Relevance (Spider)",
-            description=(
-                "Decides whether a document the spider found is a debt "
-                "prospectus or offering document relevant to bank resolution. "
-                "Train this on your accept/reject decisions in the crawl "
-                "review queue to pre-sort future crawls."
-            ),
-            promptTemplate=(
-                "Is the following document a debt securities prospectus or "
-                "offering document relevant to bank resolution (MREL, AT1, "
-                "Tier 2, subordinated notes)? Answer 'relevant' or "
-                "'not_relevant'.\n\n{document}"
-            ),
-            expectedOutput="One of: relevant, not_relevant",
-            nodeGroup="ai",
-            defaultBaseModel="llama3.1:8b",
-            kind="classifier",
-            labels=["relevant", "not_relevant"],
-            builtin=True,
-            createdAt=_SEED_TS,
-            updatedAt=_SEED_TS,
-        ),
-        Task(
-            id="ir_page_relevance",
-            name="Debt-IR Page Relevance (Discovery)",
-            description=(
-                "Decides whether a web page is a bank's debt-investor page — "
-                "where prospectuses, supplements and final terms are "
-                "published. Train this on your decisions in the source "
-                "discovery queue to rank future sweeps."
-            ),
-            promptTemplate=(
-                "Is the following web page a bank's debt-investor page, where "
-                "debt prospectuses and final terms are published? Answer "
-                "'ir_page' or 'not_ir_page'." + "\n\n{document}"
-            ),
-            expectedOutput="One of: ir_page, not_ir_page",
-            nodeGroup="ai",
-            defaultBaseModel="llama3.1:8b",
-            kind="classifier",
-            labels=["ir_page", "not_ir_page"],
-            builtin=True,
-            createdAt=_SEED_TS,
-            updatedAt=_SEED_TS,
-        ),
-        Task(
             id="other",
             name="Other",
             description=(

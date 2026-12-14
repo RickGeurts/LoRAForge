@@ -48,6 +48,16 @@ _VAL_RATIO = 0.1
 # enough to capture the first several clauses for ROUGE comparison.
 _VAL_MAX_NEW_TOKENS_CLASSIFIER = 24
 _VAL_MAX_NEW_TOKENS_GENERATOR = 512
+# Training sequence budget, prompt + completion together. A classifier's
+# completion is a label and a clause, so 512 is generous. A generator's
+# is the structured output itself: at 512 the excerpt fills the window
+# and the completion — the thing being learned — is truncated away, so
+# the run trains on nothing and still reports a loss curve.
+_MAX_LENGTH_CLASSIFIER = 512
+# Headroom for the worst realistic case: a single clause that is itself a
+# whole section (the Argenta programme has two over 4,000 characters),
+# quoted in full on both sides of the pair.
+_MAX_LENGTH_GENERATOR = 4_096
 # Generators need more pairs to produce a meaningful split (the val set
 # isn't a metric in itself; you need enough variation that ROUGE noise
 # averages out). Refuse training below this.
@@ -275,7 +285,13 @@ def execute_real_finetune(
     trace: list[TraceEntry] = []
     cursor = started
 
-    def _emit(stage_id: str, label: str, summary: str, ms: int = 60) -> None:
+    def _emit(
+        stage_id: str,
+        label: str,
+        summary: str,
+        ms: int = 60,
+        status: str = "ok",
+    ) -> None:
         nonlocal cursor
         node_started = cursor
         cursor = cursor + timedelta(milliseconds=ms)
@@ -285,7 +301,7 @@ def execute_real_finetune(
                 nodeType=stage_id,
                 label=label,
                 group="finetune",
-                status="ok",
+                status=status,  # type: ignore[arg-type]
                 summary=summary,
                 startedAt=node_started,
                 finishedAt=cursor,
@@ -409,12 +425,35 @@ def execute_real_finetune(
     formatted = [{"text": _format_train(p)} for p in train_pairs]
     hf_train_ds = HFDataset.from_list(formatted)
 
+    max_length = (
+        _MAX_LENGTH_CLASSIFIER if is_classifier else _MAX_LENGTH_GENERATOR
+    )
+    # Truncation silently removes the end of a sequence — which, in a
+    # (prompt, completion) pair, is the completion. Count what doesn't fit
+    # and say so in the trace: a run that learned from half its labels
+    # must not look identical to one that learned from all of them.
+    over_budget = sum(
+        1
+        for item in formatted
+        if len(tokenizer(item["text"])["input_ids"]) > max_length
+    )
+    if over_budget:
+        _emit(
+            "stage_tokenise",
+            "Tokenise",
+            f"{over_budget}/{len(formatted)} training pairs exceed the "
+            f"{max_length}-token budget and will be truncated — their "
+            "completions are cut short. Shorten the dataset's excerpts or "
+            "raise the budget before trusting these metrics.",
+            status="warn",
+        )
+
     def _tokenize(batch):
         out = tokenizer(
             batch["text"],
             padding="max_length",
             truncation=True,
-            max_length=512,
+            max_length=max_length,
         )
         out["labels"] = [list(ids) for ids in out["input_ids"]]
         return out

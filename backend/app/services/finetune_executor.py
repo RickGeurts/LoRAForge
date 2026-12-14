@@ -51,6 +51,10 @@ class MaterialisationResult:
     total_rows: int
     skipped_missing_label: int = 0
     skipped_unknown_label: list[str] = None  # type: ignore[assignment]
+    # Generator rows that were split into windows, and what came of it.
+    exploded_rows: int = 0
+    negative_windows: int = 0
+    unlocatable_clauses: int = 0
 
     def __post_init__(self) -> None:
         if self.skipped_unknown_label is None:
@@ -64,6 +68,17 @@ class MaterialisationResult:
         if self.total_rows == 0:
             return "no rows in dataset"
         parts = [f"{len(self.pairs)}/{self.total_rows} pairs accepted"]
+        if self.exploded_rows:
+            parts.append(
+                f"{self.exploded_rows} document(s) split into excerpt windows"
+            )
+        if self.negative_windows:
+            parts.append(f"{self.negative_windows} no-clause window(s)")
+        if self.unlocatable_clauses:
+            parts.append(
+                f"{self.unlocatable_clauses} clause(s) not found in the "
+                "document text"
+            )
         if self.skipped_missing_label:
             parts.append(f"{self.skipped_missing_label} missing label")
         if self.skipped_unknown_label:
@@ -73,6 +88,205 @@ class MaterialisationResult:
                 f"(e.g. {offenders})"
             )
         return "; ".join(parts)
+
+
+# ── Generator windowing ──────────────────────────────────────────────────
+#
+# A clause-extraction dataset arrives as one row per labelled document:
+# the whole prospectus on the prompt side, every clause found in it on the
+# completion side. That shape cannot train anything. A 112k-character
+# prompt is truncated to the tokeniser budget long before the completion
+# is reached, so the label — the thing being learned — is cut off
+# entirely; and one document is one pair, which is no training set.
+#
+# It also doesn't match inference: executor.py already map-reduces a long
+# document, running the prompt against one chunk at a time. So training
+# pairs are built the same way the model will be asked at run time —
+# an excerpt in, the clauses in that excerpt out.
+#
+# The window is smaller than the executor's 24k inference chunk because a
+# training pair has to fit prompt *and* completion inside the tokeniser's
+# max_length. What the model learns is the task shape, not the chunk size.
+_GENERATOR_WINDOW_CHARS = 3_000
+# Context kept either side of a clause, so the model sees a clause in its
+# surroundings rather than pre-trimmed to its own boundaries.
+_GENERATOR_WINDOW_CONTEXT = 600
+# Ceiling on excerpt + clause list together. The completion quotes the
+# clauses in full, so a window holding several long clauses costs twice
+# its own length; budgeting on the excerpt alone is what let pairs run
+# past the tokeniser's limit and lose their labels to truncation. Sized
+# to sit inside real_finetune's generator sequence budget with room for
+# the prompt template and the chat markup around it.
+_GENERATOR_PAIR_CHARS = 7_000
+# Windows containing no clause at all, used as negatives. At inference
+# most chunks of a prospectus contain nothing relevant; a model trained
+# only on positives learns to invent a clause for every chunk. Capped so
+# negatives can't swamp a small positive set.
+_GENERATOR_MAX_NEGATIVES = 4
+_NO_CLAUSES_COMPLETION = "No relevant clauses in this excerpt."
+
+
+def _normalise_with_map(text: str) -> tuple[str, list[int]]:
+    """Collapse whitespace runs to single spaces, keeping an offset map.
+
+    `index_map[i]` is the offset in the original text of normalised
+    character `i`. Needed because the clause list stores each span
+    flattened to one line (the renderer does `" ".join(text.split())`),
+    while the document keeps its newlines — so a span that crosses a line
+    break is not findable in the original text by a plain search.
+    """
+    out: list[str] = []
+    index_map: list[int] = []
+    in_space = False
+    for i, ch in enumerate(text):
+        if ch.isspace():
+            if not in_space:
+                out.append(" ")
+                index_map.append(i)
+                in_space = True
+            continue
+        out.append(ch)
+        index_map.append(i)
+        in_space = False
+    return "".join(out), index_map
+
+
+def _clause_lines(completion: str) -> list[str]:
+    """Split a rendered clause list into its bulleted lines."""
+    return [
+        line.strip()
+        for line in completion.splitlines()
+        if line.strip().startswith("-")
+    ]
+
+
+def _quoted_span(line: str) -> str:
+    """Pull the quoted span text out of one rendered clause line.
+
+    Lines look like `- [label] page 12: "…span…" (attr=val)`. Attributes
+    follow the closing quote, so the span is between the first and last
+    double quote. Spans themselves aren't quote-escaped by the renderer;
+    taking the outermost pair is the best available reading.
+    """
+    first = line.find('"')
+    last = line.rfind('"')
+    if first == -1 or last <= first:
+        return ""
+    return line[first + 1 : last]
+
+
+@dataclass
+class _LocatedClause:
+    line: str
+    start: int
+    end: int
+
+
+def _locate_clauses(
+    document: str, lines: list[str]
+) -> tuple[list[_LocatedClause], int]:
+    """Find each clause's span in the document. Returns (located, missed).
+
+    A clause that can't be found is reported rather than guessed at: its
+    text didn't come from this document text, which usually means the
+    export truncated `documentText`. Attaching it to an arbitrary window
+    would teach the model to pull a clause out of an excerpt that doesn't
+    contain it.
+    """
+    norm, index_map = _normalise_with_map(document)
+    located: list[_LocatedClause] = []
+    missed = 0
+    # Search cursor, so repeated identical spans map to successive
+    # occurrences instead of all collapsing onto the first.
+    cursor = 0
+    for line in lines:
+        span = " ".join(_quoted_span(line).split())
+        if not span:
+            missed += 1
+            continue
+        at = norm.find(span, cursor)
+        if at == -1:
+            at = norm.find(span)  # retry from the top before giving up
+        if at == -1:
+            missed += 1
+            continue
+        end_norm = min(at + len(span), len(index_map)) - 1
+        located.append(
+            _LocatedClause(
+                line=line,
+                start=index_map[at],
+                end=index_map[end_norm] + 1,
+            )
+        )
+        cursor = at + len(span)
+    located.sort(key=lambda c: c.start)
+    return located, missed
+
+
+def _group_into_windows(
+    document: str, located: list[_LocatedClause]
+) -> list[tuple[int, int, list[str]]]:
+    """Group clauses into excerpt windows. Returns (start, end, lines).
+
+    Clauses close together share a window, so the model sees excerpts
+    carrying two or three clauses as well as one — at inference a chunk
+    may hold any number.
+    """
+    windows: list[tuple[int, int, list[str]]] = []
+    i = 0
+    while i < len(located):
+        head = located[i]
+        start = max(0, head.start - _GENERATOR_WINDOW_CONTEXT)
+        # A single clause longer than the window gets a window of its own
+        # size: quoting it in the completion while hiding part of it from
+        # the prompt would be teaching a hallucination.
+        budget = max(_GENERATOR_WINDOW_CHARS, head.end - head.start)
+        lines = [head.line]
+        completion_chars = len(head.line)
+        end = min(len(document), head.end + _GENERATOR_WINDOW_CONTEXT)
+        j = i + 1
+        while j < len(located):
+            nxt = located[j]
+            nxt_end = min(len(document), nxt.end + _GENERATOR_WINDOW_CONTEXT)
+            if nxt_end - start > budget:
+                break
+            # The excerpt and the clause list are both in the pair, so both
+            # count against the sequence budget.
+            if (nxt_end - start) + completion_chars + len(nxt.line) > (
+                _GENERATOR_PAIR_CHARS
+            ):
+                break
+            lines.append(nxt.line)
+            completion_chars += len(nxt.line)
+            end = nxt_end
+            j += 1
+        windows.append((start, min(end, start + budget), lines))
+        i = j
+    return windows
+
+
+def _negative_windows(
+    document: str, windows: list[tuple[int, int, list[str]]]
+) -> list[tuple[int, int]]:
+    """Pick up to _GENERATOR_MAX_NEGATIVES clause-free windows.
+
+    Deterministic: walks the document start to end and takes the first
+    gaps wide enough to hold a window, so the same dataset always yields
+    the same training set.
+    """
+    covered = sorted((s, e) for s, e, _ in windows)
+    gaps: list[tuple[int, int]] = []
+    cursor = 0
+    for start, end in covered + [(len(document), len(document))]:
+        if start - cursor >= _GENERATOR_WINDOW_CHARS:
+            gaps.append((cursor, start))
+        cursor = max(cursor, end)
+    out: list[tuple[int, int]] = []
+    for gap_start, gap_end in gaps:
+        if len(out) >= _GENERATOR_MAX_NEGATIVES:
+            break
+        out.append((gap_start, min(gap_start + _GENERATOR_WINDOW_CHARS, gap_end)))
+    return out
 
 
 def materialise(
@@ -100,10 +314,10 @@ def materialise(
     out: list[TrainingPair] = []
     skipped_missing = 0
     skipped_unknown: list[str] = []
+    exploded_rows = 0
+    negative_windows = 0
+    unlocatable = 0
     for row in rows:
-        format_inputs = _PermissiveInputs(row)
-        format_inputs.setdefault("document", str(row.get(text_col) or ""))
-        prompt = task.prompt_template.format_map(format_inputs)
         label_raw = row.get(label_col)
         if not isinstance(label_raw, str) or not label_raw.strip():
             skipped_missing += 1
@@ -112,6 +326,41 @@ def materialise(
         if allowed is not None and label not in allowed:
             skipped_unknown.append(label)
             continue
+
+        document = str(row.get(text_col) or "")
+        row_id = row.get("rowId") if isinstance(row.get("rowId"), str) else None
+
+        # Generator rows whose document outgrows a single window are split
+        # into excerpt pairs — see the windowing block above for why.
+        if (
+            task.kind == "generator"
+            and len(document) > _GENERATOR_WINDOW_CHARS
+            and _clause_lines(label)
+        ):
+            window_pairs, missed, negatives = _explode_document_row(
+                row=row,
+                task=task,
+                text_col=text_col,
+                document=document,
+                clause_list=label,
+                row_id=row_id,
+            )
+            unlocatable += missed
+            negative_windows += negatives
+            if window_pairs:
+                exploded_rows += 1
+                out.extend(window_pairs)
+            else:
+                # Nothing could be located: the row has a clause list that
+                # doesn't come from its own document text. Counting it as a
+                # skipped row makes the quality gate refuse the run rather
+                # than training on whatever else survived.
+                skipped_missing += 1
+            continue
+
+        format_inputs = _PermissiveInputs(row)
+        format_inputs.setdefault("document", document)
+        prompt = task.prompt_template.format_map(format_inputs)
         rationale = ""
         if rationale_col:
             rationale_raw = row.get(rationale_col)
@@ -119,18 +368,61 @@ def materialise(
                 rationale = rationale_raw
         completion = f"{label} — {rationale}".rstrip(" —")
         out.append(
-            TrainingPair(
-                rowId=row.get("rowId") if isinstance(row.get("rowId"), str) else None,
-                prompt=prompt,
-                completion=completion,
-            )
+            TrainingPair(rowId=row_id, prompt=prompt, completion=completion)
         )
     return MaterialisationResult(
         pairs=out,
         total_rows=len(rows),
         skipped_missing_label=skipped_missing,
         skipped_unknown_label=skipped_unknown,
+        exploded_rows=exploded_rows,
+        negative_windows=negative_windows,
+        unlocatable_clauses=unlocatable,
     )
+
+
+def _explode_document_row(
+    *,
+    row: dict[str, Any],
+    task: Task,
+    text_col: str,
+    document: str,
+    clause_list: str,
+    row_id: str | None,
+) -> tuple[list[TrainingPair], int, int]:
+    """Split one labelled document into excerpt pairs.
+
+    Returns (pairs, unlocatable_clauses, negative_windows).
+    """
+    located, missed = _locate_clauses(document, _clause_lines(clause_list))
+    if not located:
+        return [], missed, 0
+
+    windows = _group_into_windows(document, located)
+    pairs: list[TrainingPair] = []
+    # A window's completion is exactly the clause lines found inside it.
+    # The dataset's rationale column (if any) describes the whole
+    # document, so it isn't appended here — the same sentence repeated
+    # under every window would be noise, not reasoning.
+
+    def _pair(start: int, end: int, completion: str, suffix: str) -> TrainingPair:
+        excerpt = document[start:end]
+        format_inputs = _PermissiveInputs({**row, text_col: excerpt})
+        format_inputs["document"] = excerpt
+        return TrainingPair(
+            rowId=f"{row_id}#{suffix}" if row_id else None,
+            prompt=task.prompt_template.format_map(format_inputs),
+            completion=completion,
+        )
+
+    for n, (start, end, lines) in enumerate(windows):
+        pairs.append(_pair(start, end, "\n".join(lines), f"w{n}"))
+
+    negatives = _negative_windows(document, windows)
+    for n, (start, end) in enumerate(negatives):
+        pairs.append(_pair(start, end, _NO_CLAUSES_COMPLETION, f"n{n}"))
+
+    return pairs, missed, len(negatives)
 
 
 _SKIP_RATIO_LIMIT = 0.20

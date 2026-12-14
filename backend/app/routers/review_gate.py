@@ -108,13 +108,11 @@ def _facts(state: dict[str, Any]) -> dict[str, Any]:
 def _clauses(form: dict[str, Any] | None, state: dict[str, Any], docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     by_name = {d["filename"]: d for d in docs}
     sources = list(state.get("clause_sources") or [])
-    picked = (
-        review_form.highlighted_clauses(form, state)
-        if form
-        else list(enumerate(state.get("clauses_list") or []))
-    )
+    highlighted = {i for i, _ in review_form.highlighted_clauses(form, state)} if form else set()
     out = []
-    for index, clause in picked:
+    for index, clause in enumerate(state.get("clauses_list") or []):
+        if not isinstance(clause, dict):
+            continue
         doc = by_name.get(str(clause.get("sourceFile") or "")) or (docs[0] if len(docs) == 1 else None)
         out.append(
             {
@@ -130,6 +128,8 @@ def _clauses(form: dict[str, Any] | None, state: dict[str, Any], docs: list[dict
                 "start": clause.get("start"),
                 "end": clause.get("end"),
                 "text": str(clause.get("text") or "")[:1500],
+                # Shown in the document pane for the reviewer to judge.
+                "highlighted": index in highlighted,
             }
         )
     return out

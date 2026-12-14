@@ -36,8 +36,11 @@ import {
   type RulePrimitiveParam,
   type Task,
   type Workflow as ApiWorkflow,
+  type ReviewForm,
 } from "@/lib/api";
 import { NodeGuide } from "@/components/node-guide";
+import { GateBuilder } from "@/components/review-gate/gate-builder";
+import { BLOCKS, exampleForm } from "@/lib/review-gate";
 import { TaskChip } from "@/components/task-chip";
 import { useActingAs } from "@/lib/acting-as";
 
@@ -791,8 +794,10 @@ function NodeConfigDrawer({
   const isRouter = node.data.nodeType === "router";
   const isDecisionOutput = node.data.nodeType === "decision_output";
   const isReport = node.data.nodeType === "report_generator";
+  const isHumanReview = node.data.nodeType === "human_review";
   const hasTypeSpecificConfig =
     isRouter ||
+    isHumanReview ||
     isDecisionOutput ||
     isReport ||
     isAi ||
@@ -841,6 +846,9 @@ function NodeConfigDrawer({
               outgoing={outgoing}
               onConfigChange={onConfigChange}
             />
+          ) : null}
+          {isHumanReview ? (
+            <ReviewGateConfig node={node} onConfigField={onConfigField} />
           ) : null}
           {isDecisionOutput ? (
             <DecisionOutputConfig
@@ -919,6 +927,75 @@ function NodeConfigDrawer({
         </footer>
       </aside>
     </div>
+  );
+}
+
+function ReviewGateConfig({
+  node,
+  onConfigField,
+}: {
+  node: FlowNode;
+  onConfigField: (nodeId: string, key: string, value: unknown) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const stored = node.data.config.review_form;
+  const form =
+    stored && typeof stored === "object" && Array.isArray((stored as ReviewForm).sections)
+      ? (stored as ReviewForm)
+      : null;
+  const blocks = form ? form.sections.flatMap((s) => s.components) : [];
+  const questions = blocks.filter((b) => BLOCKS[b.type]?.kind === "ask").length;
+  return (
+    <section className="space-y-2">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Review gate</h3>
+      {form ? (
+        <div className="rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 p-3">
+          <p className="text-sm font-medium text-zinc-900 dark:text-zinc-50">{form.title}</p>
+          <p className="text-xs text-zinc-600 dark:text-zinc-400">
+            v{form.version} · {form.sections.length} section{form.sections.length === 1 ? "" : "s"} ·{" "}
+            {questions} question{questions === 1 ? "" : "s"} ·{" "}
+            {form.layout === "document" ? "form beside the document" : "form only"}
+            {form.approveWhen.length ? ` · ${form.approveWhen.length} approval rule${form.approveWhen.length === 1 ? "" : "s"}` : ""}
+          </p>
+        </div>
+      ) : (
+        <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
+          Without a gate the reviewer sees the plain sign-off: a name, a note
+          and Approve or Reject. Design a gate to show them the evidence and
+          ask the questions that must be answered first.
+        </p>
+      )}
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="text-sm px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white"
+        >
+          {form ? "Edit the review gate" : "Design a review gate"}
+        </button>
+        {form ? (
+          <button
+            type="button"
+            onClick={() => onConfigField(node.id, "review_form", undefined)}
+            className="text-sm px-3 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300"
+          >
+            Remove gate
+          </button>
+        ) : null}
+      </div>
+      <p className="text-[11px] text-zinc-500">Save the workflow afterwards to keep the gate.</p>
+      {open ? (
+        <GateBuilder
+          initial={form}
+          example={exampleForm}
+          onClose={() => setOpen(false)}
+          onSave={(next) => {
+            onConfigField(node.id, "review_form", next);
+            setOpen(false);
+          }}
+        />
+      ) : null}
+    </section>
   );
 }
 

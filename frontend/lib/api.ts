@@ -4,15 +4,36 @@ const API_BASE_URL =
 // Keeps the status in the message (callers match /404/) and adds the
 // backend's `detail`, which says *why* — e.g. which ontology mode a
 // workflow node still points at.
-async function failureMessage(path: string, res: Response): Promise<string> {
+// A structured `detail` (the review gate's {message, missing, problems})
+// is kept on the error, so a form can show each item where it belongs.
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly detail: unknown,
+  ) {
+    super(message);
+  }
+}
+
+async function failureMessage(path: string, res: Response): Promise<ApiError> {
   let detail = "";
+  let raw: unknown = null;
   try {
     const body = (await res.json()) as { detail?: unknown };
+    raw = body.detail ?? null;
     if (typeof body.detail === "string") detail = ` — ${body.detail}`;
+    else if (body.detail && typeof body.detail === "object" && "message" in body.detail) {
+      detail = ` — ${String((body.detail as { message: unknown }).message)}`;
+    }
   } catch {
     detail = "";
   }
-  return `API ${path} failed: ${res.status} ${res.statusText}${detail}`;
+  return new ApiError(
+    `API ${path} failed: ${res.status} ${res.statusText}${detail}`,
+    res.status,
+    raw,
+  );
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -22,7 +43,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!res.ok) {
-    throw new Error(await failureMessage(path, res));
+    throw await failureMessage(path, res);
   }
   return (await res.json()) as T;
 }
@@ -34,7 +55,7 @@ async function requestVoid(path: string, init?: RequestInit): Promise<void> {
     ...init,
   });
   if (!res.ok) {
-    throw new Error(await failureMessage(path, res));
+    throw await failureMessage(path, res);
   }
 }
 
@@ -127,6 +148,13 @@ export type ReviewRecord = {
   note: string;
   reviewedAt: string;
   failureTags?: FailureTag[];
+  // Only when the Human Review node had a review gate form.
+  form?: { id: string; version: number | string | null; sha256: string };
+  responses?: RecordedAnswer[];
+  shownBecause?: { componentId: string; condition: string }[];
+  clauseJudgements?: ClauseJudgement[];
+  addedClauses?: AddedClause[];
+  override?: { aiDecision: string | null; finalDecision: string; justification: string };
 };
 
 export type ReviewDecision = {
@@ -135,6 +163,165 @@ export type ReviewDecision = {
   reviewer: string;
   note?: string;
   failureTags?: { nodeId: string; modeId: string }[];
+  // Review gate answers, by question id.
+  responses?: Record<string, ReviewAnswer>;
+  clauseJudgements?: { index: number; verdict: ClauseVerdict; newLabel?: string; note?: string }[];
+  addedClauses?: { filename: string; start: number; end: number; label: string }[];
+};
+
+// ---- Review gate forms (stored in a Human Review node's config) -----
+
+export type ReviewBlockType =
+  | "summary"
+  | "confidence"
+  | "rules"
+  | "clauses"
+  | "output"
+  | "instruction"
+  | "checklist"
+  | "yesno"
+  | "choice"
+  | "override"
+  | "source"
+  | "rating"
+  | "note"
+  | "tags";
+
+export type GateOperator =
+  | "equals"
+  | "not_equals"
+  | "contains"
+  | "gte"
+  | "lt"
+  | "is_true"
+  | "is_false"
+  | "exists";
+
+// source is "run:<path into run state>" or "answer:<question id>".
+export type GateCondition = { source: string; op: GateOperator; value?: string };
+
+export type ReviewBlock = {
+  id: string;
+  type: ReviewBlockType;
+  label: string;
+  help?: string;
+  required?: boolean;
+  showIf?: GateCondition | null;
+  // Block settings; which ones apply depends on the type.
+  items?: string;
+  options?: string;
+  multi?: boolean;
+  reasonOn?: "no" | "yes" | "never";
+  min?: number;
+  low?: string;
+  high?: string;
+  text?: string;
+  field?: string;
+  threshold?: number;
+  onlyFailed?: boolean;
+  types?: string[];
+};
+
+export type ReviewSection = { id: string; title: string; components: ReviewBlock[] };
+
+export type ReviewForm = {
+  id: string;
+  version: number;
+  title: string;
+  intro?: string;
+  layout: "form" | "document";
+  document?: { labels: string[]; allowRelabel: boolean; allowAdd: boolean; requireAll: boolean };
+  sections: ReviewSection[];
+  approveWhen: GateCondition[];
+};
+
+export type ReviewAnswer = {
+  answer: unknown;
+  reason?: string;
+  justification?: string;
+};
+
+export type RecordedAnswer = {
+  componentId: string;
+  label: string;
+  type: ReviewBlockType;
+  answer: unknown;
+  answerText?: string[];
+  reason?: string;
+  justification?: string;
+};
+
+export type ClauseVerdict = "correct" | "relabel" | "wrong_text";
+
+export type ClauseJudgement = {
+  index: number;
+  anchor: string;
+  label: string | null;
+  verdict: ClauseVerdict;
+  newLabel?: string;
+  note?: string;
+  clauseTextSha256: string;
+};
+
+export type AddedClause = {
+  filename: string;
+  documentTextSha256: string;
+  start: number;
+  end: number;
+  label: string;
+  text: string;
+  textSha256: string;
+};
+
+export type ReviewClause = {
+  index: number;
+  anchor: string;
+  section: string | null;
+  title: string | null;
+  type: string | null;
+  tags: string | null;
+  page: number | null;
+  sourceFile: string | null;
+  documentIndex: number | null;
+  start: number | null;
+  end: number | null;
+  text: string;
+  // Shown in the document pane for the reviewer to judge.
+  highlighted: boolean;
+};
+
+export type ReviewDocument = {
+  index: number;
+  filename: string;
+  sha256: string | null;
+  textSha256: string | null;
+  textChars: number;
+  verified: boolean;
+  problem: string | null;
+};
+
+export type ReviewContext = {
+  runId: string;
+  nodeId: string;
+  nodeLabel: string;
+  initiator: string | null;
+  form: ReviewForm | null;
+  formHash: string | null;
+  formProblems: string[];
+  facts: Record<string, unknown>;
+  clauseSources: string[];
+  clauses: ReviewClause[];
+  labels: string[];
+  documents: ReviewDocument[];
+};
+
+export type DocumentWindow = {
+  filename: string;
+  textSha256: string;
+  start: number;
+  end: number;
+  total: number;
+  text: string;
 };
 
 export type FailureMode = {
@@ -649,6 +836,14 @@ export const api = {
     request<Run>(`/runs/${id}/void`, json(payload)),
   reviewRun: (id: string, payload: ReviewDecision) =>
     request<Run>(`/runs/${id}/review`, json(payload)),
+  reviewContext: (runId: string) =>
+    request<ReviewContext>(`/runs/${runId}/review-context`),
+  documentText: (runId: string, index: number, start: number, end: number) =>
+    request<DocumentWindow>(
+      `/runs/${runId}/documents/${index}/text?start=${start}&end=${end}`,
+    ),
+  documentFileUrl: (runId: string, index: number) =>
+    `${API_BASE_URL}/runs/${runId}/documents/${index}/file`,
   artifactUrl: (runId: string, nodeId: string) =>
     `${API_BASE_URL}/runs/${runId}/artifacts/${nodeId}`,
   auditRecord: (runId: string) =>

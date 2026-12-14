@@ -42,6 +42,8 @@ If Ollama isn't reachable, calls return deterministic stub results so the app ke
 - `GET /templates` — Workflow templates
 - `GET/POST /runs` — Workflow runs with full audit trail. `POST` needs `initiator`; `purpose` is `decision` (default) or `test`. `GET` hides voided runs unless `?include_voided=true`. There is no `DELETE`.
 - `POST /runs/{id}/review` — Sign off a parked run; `reviewer` is required and must differ from the initiator
+- `GET /runs/{id}/review-context` — What the review gate screen needs for a parked run: the frozen form, run facts, clauses (with offsets and `highlighted`), documents (without text)
+- `GET /runs/{id}/documents/{index}/text?start&end` — A window (max 40,000 chars) of a document's text, only when its hash matches what the run read; `.../file` serves the original bytes under the same check
 - `POST /runs/{id}/void` (`{actor, reason}`) — Withdraw a run; it stays stored, chained and exportable
 - `GET /ledger`, `GET /ledger/head`, `GET /ledger/verify` — The hash-chained integrity ledger and its chain head
 - `GET /runs/{id}/audit` — Self-contained audit record (`?format=json|md`, `?download=true`)
@@ -63,6 +65,16 @@ If Ollama isn't reachable, calls return deterministic stub results so the app ke
   ai_output, `slot`): fixes the run's decision from the named source. A source
   with nothing to offer yields "No decision produced"; placeholder AI text is
   refused.
+- **Human Review** (`review_form`, optional): a review gate built in the
+  editor. See `app/services/review_form.py` for the shape. On Approve the server
+  checks every visible required answer, a reason on a "no", a justification for
+  a changed decision, every highlighted clause (when the gate asks for it) and
+  the gate's approval rules; a failed check is a 422 listing what is missing.
+  The record keeps the form's id, version and sha256, the answers with the
+  question as shown, why conditional blocks were shown, clause verdicts (with
+  the clause text's sha256) and reviewer-added clauses (sliced from verified
+  text on the server). A changed decision becomes the run's decision with
+  source `human_review_override`; a later Decision Output keeps it.
 - **Report Generator** (`title`, `include_prompts`, `output_path`): a Markdown
   report of the run so far, attached as an artifact with its sha256.
 

@@ -91,7 +91,7 @@ def gated(client: TestClient, mrel_workflow_id: str) -> str:
 
 
 def _all_clauses(ctx: dict) -> list[dict]:
-    return [{"index": c["index"], "verdict": "correct"} for c in ctx["clauses"]]
+    return [{"index": c["index"], "verdict": "correct"} for c in ctx["clauses"] if c["highlighted"]]
 
 
 def test_context_shows_the_frozen_form_and_only_chosen_labels(client: TestClient, gated: str) -> None:
@@ -101,7 +101,8 @@ def test_context_shows_the_frozen_form_and_only_chosen_labels(client: TestClient
     assert ctx["formHash"] == review_form.form_hash(FORM)
     assert ctx["formProblems"] == []
     assert ctx["clauses"], "the sample prospectuses have status clauses"
-    assert {c["type"] for c in ctx["clauses"]} <= {"status", "ranking"}
+    assert {c["type"] for c in ctx["clauses"] if c["highlighted"]} == {"status", "ranking"}
+    assert any(not c["highlighted"] for c in ctx["clauses"])
     assert all(d["verified"] for d in ctx["documents"])
     assert "text" not in ctx["documents"][0]
 
@@ -187,7 +188,7 @@ def test_an_approved_override_replaces_the_ai_decision_and_is_on_record(
 ) -> None:
     run = _parked(client, gated)
     ctx = client.get(f"/runs/{run['id']}/review-context").json()
-    first = ctx["clauses"][0]
+    first = next(c for c in ctx["clauses"] if c["highlighted"])
     judgements = _all_clauses(ctx)
     judgements[0] = {"index": first["index"], "verdict": "relabel", "newLabel": "ranking", "note": "reads as ranking"}
     r = client.post(

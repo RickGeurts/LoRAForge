@@ -23,7 +23,7 @@ export default async function EditTaskPage({
     <div className="flex flex-col">
       <PageHeader
         title={`Edit ${task.name}`}
-        description="Editing changes the prompt template every adapter and AI node referencing this task will see on the next run."
+        description="Edits go to the working copy. Runs, adapters and datasets keep using the published version until you publish a new one."
       />
       <div className="px-8 pt-3 pb-2">
         <Link

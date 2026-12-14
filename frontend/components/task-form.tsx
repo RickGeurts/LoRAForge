@@ -41,13 +41,17 @@ export function TaskForm({ mode }: { mode: Mode }) {
     setSubmitting(true);
     setError(null);
     try {
+      // Editing keeps the label table as it is (it has its own tab);
+      // creating takes an initial comma-separated list.
       const labels =
-        kind === "classifier"
-          ? labelsText
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : [];
+        kind !== "classifier"
+          ? []
+          : mode.kind === "edit"
+            ? mode.task.labels
+            : labelsText
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean);
       const payload = {
         name: name.trim(),
         description: description.trim(),
@@ -57,6 +61,10 @@ export function TaskForm({ mode }: { mode: Mode }) {
         defaultBaseModel: defaultBaseModel.trim(),
         kind,
         labels,
+        labelDefinitions: initial?.labelDefinitions ?? {},
+        labelAliases: initial?.labelAliases ?? {},
+        positiveLabel: initial?.positiveLabel ?? null,
+        unmatchedAnswer: initial?.unmatchedAnswer ?? ("review" as const),
       };
       const task =
         mode.kind === "create"
@@ -77,10 +85,12 @@ export function TaskForm({ mode }: { mode: Mode }) {
       onSubmit={onSubmit}
       className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm p-5 bg-white dark:bg-zinc-950 space-y-4"
     >
-      {mode.kind === "edit" && mode.task.builtin ? (
+      {mode.kind === "edit" ? (
         <p className="text-xs text-zinc-500">
-          Builtin task — id and existence are protected, but every other field
-          is editable.
+          {mode.task.builtin ? "Built-in task: it can't be deleted. " : ""}
+          Changes go to the working copy. Name, description, expected output and
+          base model apply at once; a changed kind or prompt reaches runs and
+          adapters only when you publish a new version.
         </p>
       ) : null}
 
@@ -170,7 +180,18 @@ export function TaskForm({ mode }: { mode: Mode }) {
           </span>
         </label>
 
-        {kind === "classifier" ? (
+        {kind === "classifier" && mode.kind === "edit" ? (
+          <div className="text-xs uppercase tracking-wide text-zinc-500">
+            Labels
+            <p className="mt-1 text-sm normal-case tracking-normal text-zinc-700 dark:text-zinc-300">
+              {mode.task.labels.length ? mode.task.labels.join(", ") : "none yet"}.{" "}
+              <Link href={`/tasks/${mode.task.id}?tab=labels`} className="text-brand-600 dark:text-brand-300">
+                Edit labels and definitions
+              </Link>
+            </p>
+          </div>
+        ) : null}
+        {kind === "classifier" && mode.kind === "create" ? (
           <label className="text-xs uppercase tracking-wide text-zinc-500">
             Labels (comma-separated)
             <input
@@ -191,7 +212,7 @@ export function TaskForm({ mode }: { mode: Mode }) {
             value={promptTemplate}
             onChange={(e) => setPromptTemplate(e.target.value)}
             rows={5}
-            placeholder="Use {document}, {clause}, {context} as slots. Leave blank for non-AI tasks."
+            placeholder="Use {clauses}, {document_text} or {document}; classifiers can also use {labels} and {label_definitions}."
             className="mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 py-1.5 text-sm font-mono text-zinc-900 dark:text-zinc-50"
           />
         </label>

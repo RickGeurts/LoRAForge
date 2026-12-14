@@ -72,6 +72,9 @@ export type Adapter = {
   // sha256 over the weights directory, pinned at training. A run refuses
   // the adapter if the files on disk no longer match.
   weightsSha256?: string | null;
+  // The task version the adapter was trained for; null before versions.
+  taskVersion?: number | null;
+  taskHash?: string | null;
   createdAt: string;
 };
 
@@ -780,8 +783,9 @@ export type Template = {
 
 export type TaskKind = "classifier" | "generator";
 
-export type Task = {
-  id: string;
+export type UnmatchedAnswer = "review" | "fail" | "unknown";
+
+export type TaskFields = {
   name: string;
   description: string;
   promptTemplate: string;
@@ -790,9 +794,115 @@ export type Task = {
   defaultBaseModel: string;
   kind: TaskKind;
   labels: string[];
+  labelDefinitions: Record<string, string>;
+  labelAliases: Record<string, string[]>;
+  positiveLabel: string | null;
+  unmatchedAnswer: UnmatchedAnswer;
+};
+
+export type Task = TaskFields & {
+  id: string;
   builtin: boolean;
   createdAt: string;
   updatedAt: string;
+  // The published version this content is; null for a working copy that
+  // differs from every published version.
+  version: number | null;
+  publishedVersion: number | null;
+  contentHash: string | null;
+  draft: boolean;
+  archivedAt: string | null;
+  archivedBy: string | null;
+  archiveReason: string | null;
+};
+
+export type TaskVersionContent = {
+  scheme: string;
+  kind: TaskKind;
+  labels: string[];
+  labelDefinitions: Record<string, string>;
+  labelAliases: Record<string, string[]>;
+  positiveLabel: string | null;
+  unmatchedAnswer: UnmatchedAnswer | null;
+  promptTemplate: string;
+};
+
+export type TaskVersion = {
+  id: string;
+  taskId: string;
+  version: number;
+  name: string;
+  description: string;
+  content: TaskVersionContent;
+  contentHash: string;
+  publishedAt: string;
+  publishedBy: string;
+  note: string;
+};
+
+export type TaskChange = {
+  change: "added" | "removed" | "changed";
+  field: string;
+  label?: string;
+  before?: unknown;
+  after?: unknown;
+};
+
+export type TaskDraft = {
+  baseVersion: number | null;
+  changes: TaskChange[];
+  contentHash: string;
+  problems: string[];
+};
+
+export type TaskUsageCounts = {
+  adapters: number;
+  datasetVersions: number;
+  workflowNodes: number;
+  runs: number;
+};
+
+export type TaskUsage = {
+  adapters: {
+    id: string;
+    name: string;
+    version: string;
+    status: string;
+    taskVersion: number | null;
+  }[];
+  datasetVersions: {
+    id: string;
+    datasetId: string;
+    datasetName: string;
+    version: number;
+    status: string;
+    taskVersion: number | null;
+  }[];
+  datasets: { id: string; name: string }[];
+  workflowNodes: {
+    workflowId: string;
+    workflowName: string;
+    projectId: string | null;
+    nodeId: string;
+    nodeLabel: string;
+    taskVersion: number | null;
+    adapterId: string | null;
+  }[];
+  runs: number;
+  runsByVersion: Record<string, number>;
+  counts: TaskUsageCounts;
+  canDelete: boolean;
+};
+
+export type TaskTry = {
+  prompt: string;
+  promptChars: number;
+  emptyFields: string[];
+  answer: string;
+  model: string;
+  latencyMs: number;
+  matched: string | null;
+  version: number | null;
 };
 
 export type OllamaStatus = {
@@ -915,30 +1025,24 @@ export const api = {
   tasks: (group?: NodeGroup) =>
     request<Task[]>(`/tasks${group ? `?group=${group}` : ""}`),
   task: (id: string) => request<Task>(`/tasks/${id}`),
-  createTask: (payload: {
-    id?: string;
-    name: string;
-    description: string;
-    promptTemplate: string;
-    expectedOutput: string;
-    nodeGroup: NodeGroup;
-    defaultBaseModel: string;
-    kind: TaskKind;
-    labels: string[];
-  }) => request<Task>("/tasks", json(payload)),
-  replaceTask: (
-    id: string,
-    payload: {
-      name: string;
-      description: string;
-      promptTemplate: string;
-      expectedOutput: string;
-      nodeGroup: NodeGroup;
-      defaultBaseModel: string;
-      kind: TaskKind;
-      labels: string[];
-    },
-  ) => request<Task>(`/tasks/${id}`, { ...json(payload), method: "PUT" }),
+  createTask: (payload: TaskFields & { id?: string }) =>
+    request<Task>("/tasks", json(payload)),
+  replaceTask: (id: string, payload: TaskFields) =>
+    request<Task>(`/tasks/${id}`, { ...json(payload), method: "PUT" }),
+  taskUsageCounts: () =>
+    request<Record<string, TaskUsageCounts>>("/tasks/usage"),
+  taskFields: () => request<{ task: string[]; run: string[] }>("/tasks/fields"),
+  taskVersions: (id: string) => request<TaskVersion[]>(`/tasks/${id}/versions`),
+  taskDraft: (id: string) => request<TaskDraft>(`/tasks/${id}/draft`),
+  publishTask: (id: string, payload: { actor: string; note: string }) =>
+    request<TaskVersion>(`/tasks/${id}/publish`, json(payload)),
+  archiveTask: (id: string, payload: { actor: string; reason: string }) =>
+    request<Task>(`/tasks/${id}/archive`, json(payload)),
+  restoreTask: (id: string, payload: { actor: string; reason: string }) =>
+    request<Task>(`/tasks/${id}/restore`, json(payload)),
+  taskUsage: (id: string) => request<TaskUsage>(`/tasks/${id}/usage`),
+  tryTask: (id: string, payload: { text: string; version?: number | null }) =>
+    request<TaskTry>(`/tasks/${id}/try`, json(payload)),
   deleteTask: (id: string) => requestVoid(`/tasks/${id}`, { method: "DELETE" }),
 
   failureOntologies: (projectId?: string | null) =>

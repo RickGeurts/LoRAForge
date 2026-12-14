@@ -7,6 +7,8 @@ import {
 } from "lucide-react";
 
 import { PageHeader } from "@/components/page-header";
+import { ProjectScopeNote } from "@/components/project-scope-note";
+import { getProjectScope } from "@/lib/active-project";
 import { api, type Adapter, type Run, type Workflow, type OllamaStatus } from "@/lib/api";
 
 type DashboardData = {
@@ -16,12 +18,12 @@ type DashboardData = {
   ollama: OllamaStatus | null;
 };
 
-async function loadDashboard(): Promise<{ data: DashboardData; error: string | null }> {
+async function loadDashboard(projectId: string | null): Promise<{ data: DashboardData; error: string | null }> {
   try {
     const [adapters, workflows, runs, ollama] = await Promise.all([
       api.adapters(),
-      api.workflows(),
-      api.runs(),
+      api.workflows(projectId),
+      api.runs(projectId),
       api.ollamaStatus().catch(() => null),
     ]);
     return { data: { adapters, workflows, runs, ollama }, error: null };
@@ -53,7 +55,8 @@ function formatDateTime(iso: string): string {
 }
 
 export default async function DashboardPage() {
-  const { data, error } = await loadDashboard();
+  const { active } = await getProjectScope();
+  const { data, error } = await loadDashboard(active?.id ?? null);
   const { adapters, workflows, runs, ollama } = data;
 
   const adapterStatus = countBy(adapters, (a) => a.status);
@@ -69,6 +72,7 @@ export default async function DashboardPage() {
         description="Local-first regulatory AI workflow builder. Auditable, traceable, and human-reviewable."
       />
       <section className="px-8 py-6 max-w-5xl space-y-6">
+        <ProjectScopeNote active={active} what="workflows and runs" />
         {error ? (
           <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-900 p-4 text-sm text-amber-900 dark:text-amber-200">
             Backend unreachable — start the FastAPI server on :8001. ({error})

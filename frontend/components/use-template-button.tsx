@@ -5,7 +5,13 @@ import { useRouter } from "next/navigation";
 
 import { api } from "@/lib/api";
 
-export function UseTemplateButton({ templateId }: { templateId: string }) {
+export function UseTemplateButton({
+  templateId,
+  projectId,
+}: {
+  templateId: string;
+  projectId: string | null;
+}) {
   const router = useRouter();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -14,7 +20,7 @@ export function UseTemplateButton({ templateId }: { templateId: string }) {
     setSubmitting(true);
     setError(null);
     try {
-      const workflow = await api.cloneTemplate(templateId);
+      const workflow = await api.cloneTemplate(templateId, projectId);
       router.push(`/workflows/${workflow.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Clone failed.");

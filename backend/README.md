@@ -33,6 +33,7 @@ If Ollama isn't reachable, calls return deterministic stub results so the app ke
 
 ## Endpoints
 
+- `GET/POST/PUT/DELETE /projects`, `POST /projects/move` — Projects (one per workstream). A project owns workflows, failure ontologies and datasets; adapters and tasks are shared. List endpoints for those take `?project=<id>`. A workflow node may only bind a failure ontology from its own project or a shared one (no project). Runs freeze `projectId` into the record hash (omitted when unset, so older records verify unchanged). On first boot after upgrading, existing items move into "Default project"; existing runs are attributed through their workflow, not restamped.
 - `GET/POST/DELETE /tasks` — Task registry (prompts, expected fields, etc.)
 - `GET/POST/DELETE /adapters` — Adapter registry
 - `GET /datasets`, `GET /datasets/{id}` — Datasets + row inspection

@@ -2,13 +2,16 @@ import Link from "next/link";
 
 import { DeleteRowButton } from "@/components/delete-row-button";
 import { PageHeader } from "@/components/page-header";
+import { ProjectScopeNote } from "@/components/project-scope-note";
+import { getProjectScope, projectName } from "@/lib/active-project";
 import { api } from "@/lib/api";
 
 export default async function RunsPage() {
   let runs: Awaited<ReturnType<typeof api.runs>> = [];
   let error: string | null = null;
+  const { projects, active } = await getProjectScope();
   try {
-    runs = await api.runs();
+    runs = await api.runs(active?.id);
   } catch (e) {
     error = e instanceof Error ? e.message : "Unknown error";
   }
@@ -20,6 +23,7 @@ export default async function RunsPage() {
         description="Auditable execution history. Each run records workflow version, adapter version, decision, confidence, sources, and timestamp."
       />
       <section className="px-8 py-6 space-y-3 max-w-3xl">
+        <ProjectScopeNote active={active} what="runs" />
         {error ? (
           <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-900 p-4 text-sm text-amber-900 dark:text-amber-200">
             Backend unreachable — start the FastAPI server on :8001. ({error})
@@ -43,6 +47,11 @@ export default async function RunsPage() {
                       {r.id}
                     </span>
                     <span className="text-xs text-zinc-500">{r.status}</span>
+                    {active || !r.projectId ? null : (
+                      <span className="text-xs text-zinc-500">
+                        · {projectName(projects, r.projectId)}
+                      </span>
+                    )}
                     {r.status === "awaiting_review" ? (
                       <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
                         needs your sign-off

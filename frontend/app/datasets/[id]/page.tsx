@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { MoveToProject } from "@/components/move-to-project";
 import { PageHeader } from "@/components/page-header";
+import { getProjectScope } from "@/lib/active-project";
 import { api, type Dataset } from "@/lib/api";
 
 const LABEL_TONE: Record<string, string> = {
@@ -56,6 +58,7 @@ export default async function DatasetDetailPage({
   }
 
   const columns = orderedColumns(dataset.rows);
+  const { projects } = await getProjectScope();
 
   return (
     <div className="flex flex-col">
@@ -71,6 +74,12 @@ export default async function DatasetDetailPage({
           <span className="font-mono">{dataset.taskType}</span> · {dataset.sourceType}{" "}
           · {dataset.rowCount.toLocaleString()} rows
         </p>
+        <MoveToProject
+          kind="dataset"
+          id={dataset.id}
+          projectId={dataset.projectId}
+          projects={projects}
+        />
       </div>
 
       <div className="px-8 pb-2 text-[11px] text-zinc-500">

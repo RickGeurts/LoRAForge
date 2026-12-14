@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Sidebar } from "@/components/sidebar";
+import { getProjectScope } from "@/lib/active-project";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -19,18 +20,19 @@ export const metadata: Metadata = {
     "Local-first regulatory AI workflow builder for bank resolution use cases.",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const { projects, active } = await getProjectScope();
   return (
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex">
-        <Sidebar />
+        <Sidebar projects={projects} activeProjectId={active?.id ?? null} />
         <main className="flex-1 min-h-screen overflow-y-auto">{children}</main>
       </body>
     </html>

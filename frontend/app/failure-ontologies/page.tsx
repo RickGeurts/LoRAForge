@@ -2,12 +2,15 @@ import Link from "next/link";
 
 import { NewFailureOntologyForm } from "@/components/new-failure-ontology-form";
 import { PageHeader } from "@/components/page-header";
+import { ProjectScopeNote } from "@/components/project-scope-note";
+import { getProjectScope, projectName } from "@/lib/active-project";
 import { api } from "@/lib/api";
 
 export default async function FailureOntologiesPage() {
   let ontologies: Awaited<ReturnType<typeof api.failureOntologies>> = [];
   let workflows: Awaited<ReturnType<typeof api.workflows>> = [];
   let error: string | null = null;
+  const { projects, active } = await getProjectScope();
   try {
     [ontologies, workflows] = await Promise.all([
       api.failureOntologies(),
@@ -36,13 +39,16 @@ export default async function FailureOntologiesPage() {
           </div>
         ) : null}
 
-        <NewFailureOntologyForm />
+        <NewFailureOntologyForm projectId={active?.id ?? null} projectName={active?.name ?? null} />
+        <ProjectScopeNote active={active} what="this project's failure ontologies and the shared ones" />
 
         {error ? null : ontologies.length === 0 ? (
           <p className="text-sm text-zinc-500">No failure ontologies yet.</p>
         ) : (
           <div className="space-y-3">
-            {ontologies.map((o) => {
+            {ontologies
+              .filter((o) => !active || o.projectId === null || o.projectId === active.id)
+              .map((o) => {
               const categories = o.modes.filter((m) => m.parentId === null);
               const bound = bindings(o.id);
               return (
@@ -56,6 +62,9 @@ export default async function FailureOntologiesPage() {
                       {o.name}
                     </h2>
                     <span className="text-xs text-zinc-500">v{o.version}</span>
+                    <span className="text-xs text-zinc-500">
+                      · {o.projectId === null ? "Shared" : projectName(projects, o.projectId)}
+                    </span>
                   </div>
                   {o.description ? (
                     <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">

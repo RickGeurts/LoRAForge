@@ -35,7 +35,7 @@ export default async function TemplatesPage() {
           templates.map((t) => (
             <div
               key={t.id}
-              className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-950"
+              className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm p-5 bg-white dark:bg-zinc-950"
             >
               <div className="flex items-baseline justify-between gap-3">
                 <h2 className="font-medium text-zinc-900 dark:text-zinc-50">

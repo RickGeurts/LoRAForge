@@ -34,7 +34,7 @@ export function UseTemplateButton({
         type="button"
         onClick={onClick}
         disabled={submitting}
-        className="text-sm px-3 py-1.5 rounded-md bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
+        className="text-sm px-3 py-1.5 rounded-md bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950 hover:opacity-90 disabled:opacity-50"
       >
         {submitting ? "Creating…" : "Use template →"}
       </button>

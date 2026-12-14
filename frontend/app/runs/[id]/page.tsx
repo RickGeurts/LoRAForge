@@ -519,7 +519,7 @@ export default async function RunDetailPage({
         {run.review ? <ReviewSummary review={run.review} /> : null}
         {auditPackage ? <IntegrityPanel audit={auditPackage} /> : null}
 
-        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
+        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5">
           <h2 className="font-medium text-zinc-900 dark:text-zinc-50">Decision</h2>
           {run.output ? (
             <>
@@ -581,7 +581,7 @@ export default async function RunDetailPage({
           )}
         </div>
 
-        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 overflow-hidden">
+        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 overflow-hidden">
           <header className="px-5 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-baseline justify-between">
             <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
               Audit trail
@@ -670,7 +670,7 @@ export default async function RunDetailPage({
         </div>
 
         {Object.keys(run.inputs).length > 0 ? (
-          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
+          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5">
             <h2 className="font-medium text-zinc-900 dark:text-zinc-50">Inputs</h2>
             <pre className="mt-2 text-xs font-mono bg-zinc-50 dark:bg-zinc-900 p-3 rounded overflow-x-auto">
               {JSON.stringify(run.inputs, null, 2)}

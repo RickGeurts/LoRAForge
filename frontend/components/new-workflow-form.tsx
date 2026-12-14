@@ -33,7 +33,7 @@ export function NewWorkflowForm({
   return (
     <form
       onSubmit={onSubmit}
-      className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-950 flex items-end gap-3"
+      className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm p-5 bg-white dark:bg-zinc-950 flex items-end gap-3"
     >
       <label className="flex-1 text-xs uppercase tracking-wide text-zinc-500">
         New workflow{projectName ? ` in ${projectName}` : " (no project)"}
@@ -47,7 +47,7 @@ export function NewWorkflowForm({
       <button
         type="submit"
         disabled={submitting}
-        className="text-sm px-3 py-1.5 rounded-md bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
+        className="text-sm px-3 py-1.5 rounded-md bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950 hover:opacity-90 disabled:opacity-50"
       >
         {submitting ? "Creating…" : "Create →"}
       </button>

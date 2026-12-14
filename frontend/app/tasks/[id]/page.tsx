@@ -71,7 +71,7 @@ export default async function TaskDetailPage({
       </div>
 
       <section className="px-8 py-4 max-w-4xl space-y-5">
-        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
+        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5">
           <h2 className="text-xs uppercase tracking-wide text-zinc-500">
             Prompt template
           </h2>
@@ -86,7 +86,7 @@ export default async function TaskDetailPage({
           )}
         </div>
 
-        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
+        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5">
           <h2 className="text-xs uppercase tracking-wide text-zinc-500">
             Expected output
           </h2>

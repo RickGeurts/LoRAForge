@@ -103,12 +103,12 @@ export default async function DatasetDetailPage({
 
       <section className="px-8 py-4">
         {dataset.rows.length === 0 ? (
-          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-6 text-sm text-zinc-500">
+          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-6 text-sm text-zinc-500">
             No rows stored on this dataset. Datasets created via the UI capture
             metadata only — seed datasets ship with example rows.
           </div>
         ) : (
-          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 overflow-x-auto">
+          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-zinc-50 dark:bg-zinc-900 text-left text-zinc-500">
                 <tr>

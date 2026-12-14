@@ -196,7 +196,7 @@ export function ReviewPanel({
                     </span>
                   ) : null}
                   {picked > 0 ? (
-                    <span className="text-[10px] px-1.5 rounded-full bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900">
+                    <span className="text-[10px] px-1.5 rounded-full bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950">
                       {picked} tagged
                     </span>
                   ) : null}
@@ -245,7 +245,7 @@ export function ReviewPanel({
           type="button"
           onClick={() => submit("approved")}
           disabled={busy}
-          className="text-sm px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 transition-colors"
+          className="text-sm px-3 py-1.5 rounded-md bg-brand-600 hover:bg-brand-700 text-white disabled:opacity-50 transition-colors"
         >
           {submitting === "approved" ? "Approving…" : "Approve & continue"}
         </button>

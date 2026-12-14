@@ -21,7 +21,7 @@ export default async function SettingsPage() {
         description="Local runtime configuration. LoRA Forge is local-first — no external APIs."
       />
       <section className="px-8 py-6 space-y-4 max-w-2xl">
-        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-950">
+        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm p-5 bg-white dark:bg-zinc-950">
           <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
             Ollama
           </h2>

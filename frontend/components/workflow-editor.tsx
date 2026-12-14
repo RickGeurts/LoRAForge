@@ -666,7 +666,7 @@ function EditorInner({
             type="button"
             onClick={onRun}
             disabled={saving || running}
-            className="text-sm px-3 py-1.5 rounded-md bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 hover:opacity-90 disabled:opacity-50"
+            className="text-sm px-3 py-1.5 rounded-md bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950 hover:opacity-90 disabled:opacity-50"
           >
             {running ? "Running…" : "Run"}
           </button>
@@ -920,7 +920,7 @@ function NodeConfigDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="text-sm px-3 py-1.5 rounded-md bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 hover:opacity-90"
+            className="text-sm px-3 py-1.5 rounded-md bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950 hover:opacity-90"
           >
             Done
           </button>
@@ -1171,7 +1171,7 @@ function FileRadio({ active }: { active: boolean }) {
     <span
       className={`inline-block w-3 h-3 rounded-full border ${
         active
-          ? "border-zinc-900 bg-zinc-900 dark:border-zinc-50 dark:bg-zinc-50"
+          ? "border-brand-600 bg-brand-600 dark:border-brand-300 dark:bg-brand-300"
           : "border-zinc-400 dark:border-zinc-600"
       }`}
       aria-hidden
@@ -2012,7 +2012,7 @@ function FailureOntologyBindingConfig({
                   onClick={() => toggle(c.id)}
                   className={`text-xs px-2 py-1 rounded-full border transition-colors ${
                     on
-                      ? "bg-zinc-900 text-zinc-50 border-zinc-900 dark:bg-zinc-50 dark:text-zinc-900 dark:border-zinc-50"
+                      ? "bg-brand-600 text-white border-brand-600 dark:bg-brand-300 dark:text-zinc-950 dark:border-brand-300"
                       : "border-zinc-300 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:border-zinc-500"
                   }`}
                 >

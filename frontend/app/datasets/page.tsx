@@ -33,7 +33,7 @@ export default async function DatasetsPage() {
         <DatasetForm tasks={tasks} projectId={active?.id ?? null} />
         <ProjectScopeNote active={active} what="datasets" />
 
-        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 overflow-hidden">
+        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm overflow-hidden">
           <table className="w-full text-sm">
             <thead className="bg-zinc-50 dark:bg-zinc-900 text-left text-zinc-500">
               <tr>

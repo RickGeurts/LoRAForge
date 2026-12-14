@@ -40,7 +40,7 @@ export default async function WorkflowsPage() {
             {workflows.map((w) => (
               <div
                 key={w.id}
-                className="relative rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
+                className="relative rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
               >
                 <Link
                   href={`/workflows/${w.id}`}

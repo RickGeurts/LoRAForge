@@ -58,7 +58,7 @@ export function AdapterGovernance({
   };
 
   return (
-    <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5 space-y-3">
+    <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5 space-y-3">
       <h2 className="text-xs uppercase tracking-wide text-zinc-500">Governance</h2>
       <p className="text-sm text-zinc-700 dark:text-zinc-300">
         Status <span className="font-medium">{adapter.status}</span>.{" "}
@@ -101,7 +101,7 @@ export function AdapterGovernance({
                 className={`text-sm px-3 py-1.5 rounded-md disabled:opacity-50 ${
                   t === "deprecated"
                     ? "border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-900"
-                    : "bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 hover:opacity-90"
+                    : "bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950 hover:opacity-90"
                 }`}
               >
                 {busy === t ? "Saving…" : VERB[t] ?? t}

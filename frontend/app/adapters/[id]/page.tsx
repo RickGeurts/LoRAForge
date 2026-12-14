@@ -85,7 +85,7 @@ export default async function AdapterDetailPage({
 
       <section className="px-8 py-4 max-w-5xl space-y-5">
         <AdapterGovernance adapter={adapter} history={history} />
-        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5 space-y-3">
+        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5 space-y-3">
           <h2 className="text-xs uppercase tracking-wide text-zinc-500">
             Target task
           </h2>
@@ -132,7 +132,7 @@ export default async function AdapterDetailPage({
           ) : null}
         </div>
 
-        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
+        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5">
           <h2 className="text-xs uppercase tracking-wide text-zinc-500 mb-3">
             Provenance
           </h2>
@@ -208,7 +208,7 @@ export default async function AdapterDetailPage({
         </div>
 
         {adapter.evaluationMetrics ? (
-          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
+          <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5">
             <h2 className="text-xs uppercase tracking-wide text-zinc-500 mb-3">
               Evaluation metrics
             </h2>
@@ -218,7 +218,7 @@ export default async function AdapterDetailPage({
           </div>
         ) : null}
 
-        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
+        <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 p-5">
           <h2 className="text-xs uppercase tracking-wide text-zinc-500 mb-3">
             Used by ({referencingWorkflows.length})
           </h2>

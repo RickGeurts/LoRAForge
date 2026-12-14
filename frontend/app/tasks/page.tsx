@@ -29,7 +29,7 @@ export default async function TasksPage() {
       <div className="px-8 pt-3 pb-2 flex justify-end max-w-3xl">
         <Link
           href="/tasks/new"
-          className="text-sm px-3 py-1.5 rounded-md bg-zinc-900 text-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 hover:opacity-90"
+          className="text-sm px-3 py-1.5 rounded-md bg-brand-600 text-white dark:bg-brand-300 dark:text-zinc-950 hover:opacity-90"
         >
           + New task
         </Link>
@@ -46,7 +46,7 @@ export default async function TasksPage() {
             <Link
               key={t.id}
               href={`/tasks/${t.id}`}
-              className="block rounded-lg border border-zinc-200 dark:border-zinc-800 p-5 bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
+              className="block rounded-lg border border-zinc-200 dark:border-zinc-800 shadow-sm p-5 bg-white dark:bg-zinc-950 hover:border-zinc-300 dark:hover:border-zinc-700 transition-colors"
             >
               <div className="flex items-baseline justify-between gap-3 flex-wrap">
                 <div className="flex items-baseline gap-3">

@@ -1,10 +1,9 @@
 @import "tailwindcss";
 
 /*
- * Dark mode follows a class on <html>, not the media query directly, so the
- * theme switch can override the system setting. The inline script in
- * app/layout.tsx sets the class before first paint: the saved choice if
- * there is one, otherwise the system setting.
+ * Dark mode follows a "dark" class on <html>, set by the light / dark switch
+ * (the system setting is ignored). The inline script in app/layout.tsx
+ * applies the saved choice before first paint; light is the default.
  */
 @custom-variant dark (&:where(.dark, .dark *));
 

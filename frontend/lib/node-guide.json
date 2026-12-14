@@ -1,0 +1,169 @@
+{
+  "document_handler": {
+    "title": "Document Handler",
+    "group": "documents",
+    "summary": "Reads the documents for this run from a folder.",
+    "what": "This node opens a folder on the computer where LoRA Forge runs and reads the files in it (PDF, Word or text). It joins the text of all files together so later steps can use it. For every file it also records a fingerprint (sha256) of the file and of the extracted text, so the audit record proves exactly which documents were read.",
+    "reads": "Nothing. It is usually the first step.",
+    "writes": "document_text (all text together), documents (one entry per file, with its name and fingerprints)",
+    "settings": [
+      { "name": "Folder path", "key": "path", "explain": "The folder that holds the documents. This is a folder on the machine that runs the backend, for example the folder where ProspectusSpider puts approved prospectuses.", "example": "C:\\Prospectuses\\approved" },
+      { "name": "Single file (optional)", "key": "filename", "explain": "Pick one file if the folder holds several documents and you want this run to read only one of them. Leave it empty to read every file.", "example": "abn_amro_tier2_2031.pdf" }
+    ],
+    "careful": "If the folder is empty or cannot be read, the step is flagged and later steps see no text."
+  },
+  "pdf_extractor": {
+    "title": "PDF Extractor",
+    "group": "documents",
+    "summary": "Makes the document text available as pdf_text.",
+    "what": "The Document Handler already extracts the text from PDF files. This node only copies that text to a slot called pdf_text, for older workflows and prompts that expect that name. In a new workflow you usually do not need it.",
+    "reads": "document_text",
+    "writes": "pdf_text",
+    "settings": [],
+    "careful": "It does not read files itself. Put a Document Handler before it."
+  },
+  "clause_extractor": {
+    "title": "Clause Extractor",
+    "group": "documents",
+    "summary": "Finds the numbered conditions in a prospectus and labels them.",
+    "what": "This node goes through the document text and cuts it into clauses: the numbered terms and conditions of the instrument. It recognises the parts of a real prospectus (headings in capitals, numbered conditions, printed page numbers). Each clause gets its page, its part, a type (for example status, maturity, call option, governing law) and content tags. It works with fixed rules, not with a model, so the result is the same every time and each clause can be cited.",
+    "reads": "documents or document_text",
+    "writes": "clauses (text for prompts), clauses_list (structured list), clause_sources (citations such as \"file p.12 §4.2\")",
+    "settings": [],
+    "careful": "Only clause_sources become the sources of the decision. If no clauses are found, the decision has no sources, and the record says so honestly."
+  },
+  "classifier": {
+    "title": "Classifier",
+    "group": "ai",
+    "summary": "Asks a model to choose one label, for example eligible or not eligible.",
+    "what": "This node sends a question to a language model and expects one label from a fixed list as the answer. The question comes from a Task: a prompt template with gaps such as {clauses} that are filled with earlier results. The exact prompt that was sent, its fingerprint and the model's identity are stored in the audit record. If no model is available, the step is marked as a placeholder and never counts as a result.",
+    "reads": "whatever the Task's prompt template mentions, for example {clauses} or {document_text}",
+    "writes": "an output slot named after the node (or the name you choose)",
+    "settings": [
+      { "name": "Task", "key": "task_id", "explain": "The Task that holds the prompt template and the list of allowed labels. Required.", "example": "MREL Eligibility Classifier" },
+      { "name": "Output slot", "key": "output_slot", "explain": "The name later steps use to read this answer. If you leave it empty, the node's label is used, so renaming the node can break later prompts. Setting it explicitly is safer.", "example": "mrel_decision" },
+      { "name": "Adapter (optional)", "key": "adapterId", "explain": "A fine-tuned LoRA adapter that should answer instead of the plain base model. The adapter must be validated or published for a normal run, and its weights must be on disk and unchanged. Otherwise the run stops at this step. It never quietly uses another model.", "example": "MREL classifier v1.2" },
+      { "name": "Chunk size and overlap", "key": "chunk_chars", "explain": "When the input is too long for the model, the text is cut into pieces of this many characters and each piece is asked separately. The overlap repeats a little text between pieces so a clause is not cut in half.", "example": "24000 / 1000" }
+    ],
+    "careful": "A classifier on its own gives no confidence number. Use the AI Confidence Filter if you need a measured confidence."
+  },
+  "generator": {
+    "title": "Generator",
+    "group": "ai",
+    "summary": "Asks a model to write text, for example a summary or an extraction.",
+    "what": "This node works like the Classifier, but the model writes free text instead of choosing a label. Use it to summarise, to extract details, or to explain. The prompt, its fingerprint and the model's identity are stored in the audit record.",
+    "reads": "whatever the Task's prompt template mentions",
+    "writes": "an output slot named after the node (or the name you choose)",
+    "settings": [
+      { "name": "Task", "key": "task_id", "explain": "The Task with the prompt template. Required.", "example": "Clause summary" },
+      { "name": "Output slot", "key": "output_slot", "explain": "The name later steps use to read this text.", "example": "summary" },
+      { "name": "Adapter (optional)", "key": "adapterId", "explain": "A fine-tuned LoRA adapter. Same rules as for the Classifier: it runs on its own pinned weights or the run stops.", "example": "Clause extractor v0.3" },
+      { "name": "Chunk size and overlap", "key": "chunk_chars", "explain": "How long inputs are cut into pieces. See the Classifier.", "example": "24000 / 1000" }
+    ],
+    "careful": "Free text is never a measured confidence. Treat it as a draft for a person to check."
+  },
+  "validator": {
+    "title": "Validator",
+    "group": "rules",
+    "summary": "Checks fixed rules against the results so far.",
+    "what": "This node checks a list of rules that you write, for example \"the clauses contain 'subordinated'\" or \"the maturity field is present\". Each rule passes or fails, and the result of every single rule is stored. The score is the share of rules that passed. Because rules are fixed, anyone can repeat the check and get the same answer.",
+    "reads": "the fields that your rules name",
+    "writes": "validation_result (every rule's outcome), validation_score (share passed, 0 to 1)",
+    "settings": [
+      { "name": "Rules", "key": "rules", "explain": "Each rule has a type (field is present, text contains, number at least, and so on), the field it checks and, where needed, a value.", "example": "Text contains: clauses contains \"subordinated\"" }
+    ],
+    "careful": "A Validator with no rules is flagged. If a Validator ran, its result is the default decision of the run."
+  },
+  "rules_threshold": {
+    "title": "Rules Threshold",
+    "group": "rules",
+    "summary": "Flags the run when too few rules passed.",
+    "what": "This node compares the Validator's score with a minimum you set. If the score is at least the minimum, the step is OK. If it is lower, the step is flagged and the run ends as \"needs review\", so a person has to look at it.",
+    "reads": "validation_score",
+    "writes": "rules_threshold_pass (true or false), rules_threshold_value",
+    "settings": [
+      { "name": "Threshold", "key": "threshold", "explain": "The minimum share of rules that must pass, from 0 to 1. 0.80 means 80 %.", "example": "0.80" }
+    ],
+    "careful": "Put a Validator before it. Without one, the score is 0 and the run is always flagged."
+  },
+  "ai_confidence_filter": {
+    "title": "AI Confidence Filter",
+    "group": "rules",
+    "summary": "Measures how sure the model is between a few answers.",
+    "what": "This node asks the model one short question with a fixed set of possible answers and reads the model's own probabilities for each answer. That gives a real, measured confidence instead of a guess. If the confidence is below your minimum, the step is flagged and a person has to look at the run.",
+    "reads": "clauses or document_text",
+    "writes": "ai_confidence (0 to 1), ai_verdict (the most likely answer), ai_confidence_probs",
+    "settings": [
+      { "name": "Threshold", "key": "threshold", "explain": "The minimum confidence, from 0 to 1, below which the step is flagged.", "example": "0.70" },
+      { "name": "Candidates", "key": "candidates", "explain": "The possible answers. They are often taken from the labels of the Classifier before it.", "example": "eligible, not_eligible" }
+    ],
+    "careful": "This needs Ollama. Without it the step is skipped and no confidence is recorded."
+  },
+  "router": {
+    "title": "Router",
+    "group": "logic",
+    "summary": "Sends the run down one of two paths, based on one check.",
+    "what": "This node checks one condition on the results so far, for example \"ai_confidence is at least 0.9\" or \"mrel_decision contains not eligible\". If the answer is yes, the run continues on the yes path. If not, it continues on the no path. Steps on the path that was not taken do not run at all. The Router's record shows the value it checked, the answer and the path it chose. A step that both paths lead to still runs.",
+    "reads": "the field you name",
+    "writes": "nothing; it only decides which steps run",
+    "settings": [
+      { "name": "Field to check", "key": "field", "explain": "The name of an earlier result. Use a dot to look inside a result.", "example": "ai_confidence or validation_result.score" },
+      { "name": "Check", "key": "operator", "explain": "How to compare: is equal to, is not equal to, contains, is at least, is below, is true, is false, or has a value. Text checks ignore upper and lower case.", "example": "is at least" },
+      { "name": "Value", "key": "value", "explain": "What to compare with. Not needed for \"is true\", \"is false\" and \"has a value\".", "example": "0.9" },
+      { "name": "Yes path", "key": "true_target", "explain": "The connected step that runs when the answer is yes. Required.", "example": "Decision Output" },
+      { "name": "No path", "key": "false_target", "explain": "The connected step that runs when the answer is no. Leave it empty to end this path when the answer is no.", "example": "Human Review" }
+    ],
+    "careful": "If the Router is not set up correctly, the run stops instead of guessing. If the field has no value, the Router takes the no path and flags the step."
+  },
+  "human_review": {
+    "title": "Human Review",
+    "group": "logic",
+    "summary": "Stops the run until a person approves or rejects it.",
+    "what": "When the run reaches this node, it pauses. A reviewer opens the run, checks the work so far, and approves or rejects it with their name and a note. They can also tag the steps they disagree with, using the failure ontology. If they approve, the rest of the workflow runs. If they reject, it stops. The reviewer must be a different person from the one who started the run.",
+    "reads": "everything before it",
+    "writes": "the review (who, when, decision, note, failure tags), which is part of the hashed record",
+    "settings": [],
+    "careful": "The earlier steps are not run again after approval, so the reviewer approves exactly what they saw."
+  },
+  "decision_output": {
+    "title": "Decision Output",
+    "group": "output",
+    "summary": "Fixes the run's decision and says where it came from.",
+    "what": "This node decides which result becomes the official decision of the run. You choose the source: the Validator's rules, the measured AI confidence, one AI answer, or \"auto\". \"Auto\" uses rules first, then measured confidence, then the last AI answer. If the source you chose has nothing to offer, the decision is \"No decision produced\". It never quietly takes something else instead.",
+    "reads": "validation_result, ai_confidence and ai_verdict, or the AI output you choose",
+    "writes": "decision_output (decision, confidence, source)",
+    "settings": [
+      { "name": "Decide from", "key": "decision_from", "explain": "Auto, Validator rules, Measured AI confidence, or One AI output.", "example": "Validator rules" },
+      { "name": "AI output", "key": "slot", "explain": "Only for \"One AI output\": the output slot of the AI step whose answer is the decision. The first line of the answer is used. Placeholder text, where no model ran, is refused.", "example": "mrel_decision" }
+    ],
+    "careful": "Only rules and the AI Confidence Filter give a confidence number. An AI answer alone has no confidence, and the record shows \"not measured\"."
+  },
+  "report_generator": {
+    "title": "Report Generator",
+    "group": "output",
+    "summary": "Writes a readable report of the run for people outside the app.",
+    "what": "This node writes a short report in Markdown: the decision and where it came from, the sources, the human review, every step with its status and model, and a list of things to be careful about (placeholder steps, flagged steps, a missing review). The report can be downloaded from the run page, and its fingerprint is stored, so a copy found later can be matched to this run.",
+    "reads": "the whole run so far",
+    "writes": "a downloadable report attached to the step",
+    "settings": [
+      { "name": "Title", "key": "title", "explain": "The heading of the report. If empty, the workflow name is used.", "example": "MREL eligibility: ABN AMRO Tier 2 2031" },
+      { "name": "Include prompts", "key": "include_prompts", "explain": "Add the exact prompts that were sent to the model. Useful for a technical review, but it makes the report long.", "example": "off" },
+      { "name": "Save copy to folder (optional)", "key": "output_path", "explain": "Also save the report as a file in this folder on the backend machine.", "example": "C:\\Reports\\MREL" }
+    ],
+    "careful": "The report is a summary. The audit record is still the complete, hash-checked version."
+  },
+  "transformer": {
+    "title": "Transformer",
+    "group": "output",
+    "summary": "Turns one result into a JSON, CSV or Markdown file.",
+    "what": "This node takes one result from the run, for example the list of clauses, and turns it into a file you can download or open in another program, such as Excel. Its fingerprint is stored so the file can be matched to the run later.",
+    "reads": "the field you name",
+    "writes": "a downloadable file attached to the step",
+    "settings": [
+      { "name": "Output format", "key": "format", "explain": "JSON for programs, CSV for spreadsheets, Markdown for reading.", "example": "CSV" },
+      { "name": "Source field", "key": "source_field", "explain": "The name of the result to turn into a file.", "example": "clauses_list" },
+      { "name": "Save copy to folder (optional)", "key": "output_path", "explain": "Also save the file in this folder on the backend machine.", "example": "C:\\Exports" }
+    ],
+    "careful": "If the field does not exist yet, the file is empty and the step is flagged."
+  }
+}

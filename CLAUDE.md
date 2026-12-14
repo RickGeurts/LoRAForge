@@ -39,6 +39,8 @@ Everything below is real, not mocked:
 - Model identity per AI step: Ollama digest + version, or adapter weights sha256 + base-model revision + library versions.
 - Adapter governance: bound steps fail closed (missing adapter, no/changed weights, disallowed status, LoRA failure stop the run as `failed`, never fall back to another model). Decision runs need `validated`/`published`; `test` runs may use `draft`/`trained`. Status moves forward only via `POST /adapters/{id}/status`; identity is frozen after draft.
 - Maker-checker: runs record `initiator`; the reviewer must be someone else. Names only, no auth.
+- Flow nodes: Router checks one condition on run state and switches off the branch not taken (a node runs if any incoming edge is live; survives Human Review; misconfiguration stops the run). Decision Output fixes the decision from a named source and never falls through. Report Generator writes a hashed Markdown report. No node type is a placeholder any more.
+- Node guide: plain-English explanation per node type in `frontend/lib/node-guide.json`, shown in the editor's node drawer; `frontend/scripts/render-node-guides.mjs` renders it to `public/node-guides/<type>.png` (re-run after editing the JSON).
 - React Flow workflow editor in a Next.js frontend.
 
 Out of scope here: document acquisition. The prospectus crawler lives in the

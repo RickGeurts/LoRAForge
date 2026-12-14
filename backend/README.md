@@ -49,6 +49,23 @@ If Ollama isn't reachable, calls return deterministic stub results so the app ke
 - `GET /ollama/status` — Ollama daemon reachability (real probe)
 - `GET /ollama/models` — Locally pulled Ollama models (real `/api/tags`)
 
+## Flow nodes
+
+- **Router** (`field`, `operator`, `value`, `true_target`, `false_target`):
+  checks one condition on the run state (equals, not_equals, contains, gte,
+  lt, is_true, is_false, exists; dotted paths read inside a result) and marks
+  the edges it did not take as dead. A node runs only if at least one edge
+  into it is live, so a node both branches reach still runs. Skipped nodes
+  have no trace entry; the Router's evidence lists the dead edges. Leave
+  `false_target` empty to end the path on "no". A misconfigured Router stops
+  the run; a value it cannot check takes the "no" branch and is flagged.
+- **Decision Output** (`decision_from`: auto | validation | ai_confidence |
+  ai_output, `slot`): fixes the run's decision from the named source. A source
+  with nothing to offer yields "No decision produced"; placeholder AI text is
+  refused.
+- **Report Generator** (`title`, `include_prompts`, `output_path`): a Markdown
+  report of the run so far, attached as an artifact with its sha256.
+
 ## The audit record
 
 A run is the unit of evidence. Everything needed to defend its decision is

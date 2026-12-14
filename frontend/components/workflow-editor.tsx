@@ -37,6 +37,7 @@ import {
   type Task,
   type Workflow as ApiWorkflow,
 } from "@/lib/api";
+import { NodeGuide } from "@/components/node-guide";
 import { TaskChip } from "@/components/task-chip";
 import { useActingAs } from "@/lib/acting-as";
 
@@ -303,6 +304,24 @@ function validate(nodes: FlowNode[], edges: Edge[]): string | null {
   if (hasCycle(nodes, edges))
     return "Workflow has a cycle. Remove the back-edge before saving.";
   for (const n of nodes) {
+    if (n.data.nodeType === "router") {
+      const targets = new Set(edges.filter((e) => e.source === n.id).map((e) => e.target));
+      const yes = n.data.config.true_target;
+      const no = n.data.config.false_target;
+      if (typeof n.data.config.field !== "string" || !n.data.config.field.trim()) {
+        return `Router "${n.data.label}" needs a field to check — open it and set one.`;
+      }
+      if (typeof yes !== "string" || !targets.has(yes)) {
+        return `Router "${n.data.label}" needs a connected "yes" path — open it and pick one.`;
+      }
+      if (typeof no === "string" && no && !targets.has(no)) {
+        return `Router "${n.data.label}": its "no" path is no longer connected.`;
+      }
+      const stray = [...targets].filter((t) => t !== yes && t !== no);
+      if (stray.length) {
+        return `Router "${n.data.label}" has a connection that is neither its "yes" nor its "no" path.`;
+      }
+    }
     if (AI_KINDS.has(n.data.nodeType)) {
       const taskId = n.data.config.task_id;
       if (typeof taskId !== "string" || !taskId.trim()) {
@@ -682,6 +701,21 @@ function EditorInner({
           onLabelChange={setNodeLabel}
           ontologies={ontologies}
           onFailureBindingChange={setNodeFailureBinding}
+          outgoing={edges
+            .filter((e) => e.source === editingNode.id)
+            .map((e) => ({
+              id: e.target,
+              label:
+                nodes.find((n) => n.id === e.target)?.data.label ?? e.target,
+            }))}
+          aiSlots={nodes
+            .filter((n) => AI_KINDS.has(n.data.nodeType))
+            .map((n) => {
+              const explicit = n.data.config.output_slot;
+              return typeof explicit === "string" && explicit.trim()
+                ? slugifySlot(explicit)
+                : slugifySlot(n.data.label) || n.id;
+            })}
         />
       ) : null}
     </div>
@@ -718,7 +752,11 @@ function NodeConfigDrawer({
   onLabelChange,
   ontologies,
   onFailureBindingChange,
+  outgoing,
+  aiSlots,
 }: {
+  outgoing: { id: string; label: string }[];
+  aiSlots: string[];
   node: FlowNode;
   adapters: Adapter[];
   aiTasks: Task[];
@@ -750,7 +788,13 @@ function NodeConfigDrawer({
   const isAiConfidenceFilter = node.data.nodeType === "ai_confidence_filter";
   const isValidator = node.data.nodeType === "validator";
   const isTransformer = node.data.nodeType === "transformer";
+  const isRouter = node.data.nodeType === "router";
+  const isDecisionOutput = node.data.nodeType === "decision_output";
+  const isReport = node.data.nodeType === "report_generator";
   const hasTypeSpecificConfig =
+    isRouter ||
+    isDecisionOutput ||
+    isReport ||
     isAi ||
     isDocumentHandler ||
     isRulesThreshold ||
@@ -789,7 +833,25 @@ function NodeConfigDrawer({
         </header>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
+          <NodeGuide type={node.data.nodeType} />
           <NodeLabelConfig node={node} onLabelChange={onLabelChange} />
+          {isRouter ? (
+            <RouterConfig
+              node={node}
+              outgoing={outgoing}
+              onConfigChange={onConfigChange}
+            />
+          ) : null}
+          {isDecisionOutput ? (
+            <DecisionOutputConfig
+              node={node}
+              aiSlots={aiSlots}
+              onConfigChange={onConfigChange}
+            />
+          ) : null}
+          {isReport ? (
+            <ReportGeneratorConfig node={node} onConfigChange={onConfigChange} />
+          ) : null}
           {isAi ? (
             <AiTaskBindingConfig
               node={node}
@@ -1889,6 +1951,267 @@ function FailureOntologyBindingConfig({
         modes. Tags go into the run&apos;s audit record and are counted on
         the ontology map.
       </p>
+    </section>
+  );
+}
+
+const FIELD_CLASS =
+  "mt-1 block w-full rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm";
+const LABEL_CLASS = "block text-[11px] uppercase tracking-wide text-zinc-500";
+const HINT_CLASS =
+  "block mt-1 text-[11px] text-zinc-500 normal-case tracking-normal";
+
+/** Text input that saves on blur or Enter. Remounts when the stored value changes. */
+function CommitInput({
+  value,
+  onCommit,
+  placeholder,
+  mono = false,
+}: {
+  value: string;
+  onCommit: (next: string | null) => void;
+  placeholder?: string;
+  mono?: boolean;
+}) {
+  return (
+    <input
+      key={value}
+      defaultValue={value}
+      onBlur={(e) => {
+        const next = e.target.value.trim();
+        if (next !== value) onCommit(next || null);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+      placeholder={placeholder}
+      className={`${FIELD_CLASS}${mono ? " font-mono" : ""}`}
+    />
+  );
+}
+
+const ROUTER_OPERATORS: { value: string; label: string; needsValue: boolean }[] = [
+  { value: "equals", label: "is equal to", needsValue: true },
+  { value: "not_equals", label: "is not equal to", needsValue: true },
+  { value: "contains", label: "contains", needsValue: true },
+  { value: "gte", label: "is at least (number)", needsValue: true },
+  { value: "lt", label: "is below (number)", needsValue: true },
+  { value: "is_true", label: "is true", needsValue: false },
+  { value: "is_false", label: "is false", needsValue: false },
+  { value: "exists", label: "has a value", needsValue: false },
+];
+
+function RouterConfig({
+  node,
+  outgoing,
+  onConfigChange,
+}: {
+  node: FlowNode;
+  outgoing: { id: string; label: string }[];
+  onConfigChange: (nodeId: string, key: string, value: string | null) => void;
+}) {
+  const cfg = node.data.config;
+  const field = typeof cfg.field === "string" ? cfg.field : "";
+  const operator = typeof cfg.operator === "string" ? cfg.operator : "gte";
+  const value = cfg.value == null ? "" : String(cfg.value);
+  const yes = typeof cfg.true_target === "string" ? cfg.true_target : "";
+  const no = typeof cfg.false_target === "string" ? cfg.false_target : "";
+  const needsValue =
+    ROUTER_OPERATORS.find((o) => o.value === operator)?.needsValue ?? true;
+
+  return (
+    <section className="space-y-3">
+      <h3 className="text-xs uppercase tracking-wide text-zinc-500">Router</h3>
+      <label className={LABEL_CLASS}>
+        Field to check
+        <CommitInput
+          value={field}
+          mono
+          placeholder="e.g. ai_confidence, mrel_decision, validation_result.score"
+          onCommit={(v) => onConfigChange(node.id, "field", v)}
+        />
+        <span className={HINT_CLASS}>
+          The name of an earlier result. Use a dot to look inside one.
+        </span>
+      </label>
+      <div className="grid grid-cols-2 gap-3">
+        <label className={LABEL_CLASS}>
+          Check
+          <select
+            value={operator}
+            onChange={(e) => onConfigChange(node.id, "operator", e.target.value)}
+            className={FIELD_CLASS}
+          >
+            {ROUTER_OPERATORS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {needsValue ? (
+          <label className={LABEL_CLASS}>
+            Value
+            <CommitInput
+              value={value}
+              placeholder="e.g. 0.9 or not eligible"
+              onCommit={(v) => onConfigChange(node.id, "value", v)}
+            />
+          </label>
+        ) : null}
+      </div>
+      {outgoing.length === 0 ? (
+        <p className="text-sm text-amber-700 dark:text-amber-400">
+          Connect this Router to the steps it can send the run to, then pick
+          the yes and no paths here.
+        </p>
+      ) : (
+        <div className="grid grid-cols-2 gap-3">
+          <label className={LABEL_CLASS}>
+            Yes path
+            <select
+              value={yes}
+              onChange={(e) =>
+                onConfigChange(node.id, "true_target", e.target.value || null)
+              }
+              className={FIELD_CLASS}
+            >
+              <option value="">Choose a step…</option>
+              {outgoing.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={LABEL_CLASS}>
+            No path
+            <select
+              value={no}
+              onChange={(e) =>
+                onConfigChange(node.id, "false_target", e.target.value || null)
+              }
+              className={FIELD_CLASS}
+            >
+              <option value="">End here when the answer is no</option>
+              {outgoing.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function DecisionOutputConfig({
+  node,
+  aiSlots,
+  onConfigChange,
+}: {
+  node: FlowNode;
+  aiSlots: string[];
+  onConfigChange: (nodeId: string, key: string, value: string | null) => void;
+}) {
+  const cfg = node.data.config;
+  const from = typeof cfg.decision_from === "string" ? cfg.decision_from : "auto";
+  const slot = typeof cfg.slot === "string" ? cfg.slot : "";
+  return (
+    <section className="space-y-3">
+      <h3 className="text-xs uppercase tracking-wide text-zinc-500">
+        Decision Output
+      </h3>
+      <label className={LABEL_CLASS}>
+        Decide from
+        <select
+          value={from}
+          onChange={(e) => onConfigChange(node.id, "decision_from", e.target.value)}
+          className={FIELD_CLASS}
+        >
+          <option value="auto">Auto (rules, then measured confidence, then last AI answer)</option>
+          <option value="validation">Validator rules</option>
+          <option value="ai_confidence">Measured AI confidence</option>
+          <option value="ai_output">One AI output</option>
+        </select>
+      </label>
+      {from === "ai_output" ? (
+        <label className={LABEL_CLASS}>
+          AI output
+          <select
+            value={slot}
+            onChange={(e) => onConfigChange(node.id, "slot", e.target.value || null)}
+            className={FIELD_CLASS}
+          >
+            <option value="">Choose the output of an AI step…</option>
+            {aiSlots.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+          <span className={HINT_CLASS}>
+            The first line of that answer becomes the decision. It has no
+            measured confidence.
+          </span>
+        </label>
+      ) : null}
+    </section>
+  );
+}
+
+function ReportGeneratorConfig({
+  node,
+  onConfigChange,
+}: {
+  node: FlowNode;
+  onConfigChange: (nodeId: string, key: string, value: string | null) => void;
+}) {
+  const cfg = node.data.config;
+  const title = typeof cfg.title === "string" ? cfg.title : "";
+  const outputPath = typeof cfg.output_path === "string" ? cfg.output_path : "";
+  const includePrompts = cfg.include_prompts === "true" || cfg.include_prompts === true;
+  return (
+    <section className="space-y-3">
+      <h3 className="text-xs uppercase tracking-wide text-zinc-500">
+        Report Generator
+      </h3>
+      <label className={LABEL_CLASS}>
+        Title
+        <CommitInput
+          value={title}
+          placeholder="Leave empty to use the workflow name"
+          onCommit={(v) => onConfigChange(node.id, "title", v)}
+        />
+      </label>
+      <label className="flex items-center gap-2 text-sm text-zinc-700 dark:text-zinc-300">
+        <input
+          type="checkbox"
+          checked={includePrompts}
+          onChange={(e) =>
+            onConfigChange(node.id, "include_prompts", e.target.checked ? "true" : null)
+          }
+        />
+        Include the exact prompts sent to the model
+      </label>
+      <label className={LABEL_CLASS}>
+        Save copy to folder (optional)
+        <CommitInput
+          value={outputPath}
+          mono
+          placeholder="C:\\Reports\\MREL (leave blank to skip)"
+          onCommit={(v) => onConfigChange(node.id, "output_path", v)}
+        />
+        <span className={HINT_CLASS}>
+          A folder on the backend machine. The report can always be
+          downloaded from the run page.
+        </span>
+      </label>
     </section>
   );
 }

@@ -133,6 +133,29 @@ class FailureTagInput(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class ClauseJudgementInput(BaseModel):
+    """A reviewer's verdict on one clause highlighted in the document pane."""
+
+    # Position in the run's extracted clause list (state["clauses_list"]).
+    index: int
+    verdict: str
+    new_label: str | None = PydanticField(default=None, alias="newLabel")
+    note: str = ""
+
+    model_config = {"populate_by_name": True}
+
+
+class AddedClauseInput(BaseModel):
+    """Text the reviewer marked in the document as a clause no step found."""
+
+    filename: str
+    start: int
+    end: int
+    label: str
+
+    model_config = {"populate_by_name": True}
+
+
 class ReviewRecord(BaseModel):
     """A human reviewer's sign-off on a run parked at a Human Review node.
 
@@ -151,17 +174,48 @@ class ReviewRecord(BaseModel):
     failure_tags: list[FailureTag] = PydanticField(
         default_factory=list, alias="failureTags"
     )
+    # Review gate form, when the Human Review node has one: which form
+    # (id, version, sha256 of its definition) the reviewer answered.
+    form: dict[str, Any] | None = None
+    # Every visible question with the label and type the reviewer saw.
+    responses: list[dict[str, Any]] = PydanticField(default_factory=list)
+    # Why each conditional block was shown.
+    shown_because: list[dict[str, Any]] = PydanticField(
+        default_factory=list, alias="shownBecause"
+    )
+    # The reviewer's verdict on each clause they judged in the document
+    # pane, and any clause they found that no step produced.
+    clause_judgements: list[dict[str, Any]] = PydanticField(
+        default_factory=list, alias="clauseJudgements"
+    )
+    added_clauses: list[dict[str, Any]] = PydanticField(
+        default_factory=list, alias="addedClauses"
+    )
+    # Set when the reviewer changed the decision: both decisions and why.
+    override: dict[str, Any] | None = None
 
     model_config = {"populate_by_name": True}
 
     @model_serializer(mode="wrap")
     def _omit_empty_tags(self, handler):  # type: ignore[no-untyped-def]
         # The review is part of the hashed record. Reviews recorded before
-        # failure tags existed must dump exactly as they did then.
+        # failure tags (or review forms) existed must dump exactly as they
+        # did then, so every optional part is left out when empty.
         data = handler(self)
-        if isinstance(data, dict) and not self.failure_tags:
-            data.pop("failureTags", None)
-            data.pop("failure_tags", None)
+        if isinstance(data, dict):
+            optional = {
+                "failure_tags": "failureTags",
+                "form": "form",
+                "responses": "responses",
+                "shown_because": "shownBecause",
+                "clause_judgements": "clauseJudgements",
+                "added_clauses": "addedClauses",
+                "override": "override",
+            }
+            for attr, alias in optional.items():
+                if not getattr(self, attr):
+                    data.pop(alias, None)
+                    data.pop(attr, None)
         return data
 
 
@@ -177,6 +231,15 @@ class ReviewDecision(BaseModel):
     note: str = ""
     failure_tags: list[FailureTagInput] = PydanticField(
         default_factory=list, alias="failureTags"
+    )
+    # Answers to the node's review form, keyed by block id:
+    # {"answer": ..., "reason"?: str, "justification"?: str}.
+    responses: dict[str, Any] = PydanticField(default_factory=dict)
+    clause_judgements: list[ClauseJudgementInput] = PydanticField(
+        default_factory=list, alias="clauseJudgements"
+    )
+    added_clauses: list[AddedClauseInput] = PydanticField(
+        default_factory=list, alias="addedClauses"
     )
 
     model_config = {"populate_by_name": True}

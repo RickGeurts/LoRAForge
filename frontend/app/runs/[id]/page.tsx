@@ -5,10 +5,11 @@ import { PageHeader } from "@/components/page-header";
 import { ReviewPanel, type TaggableStep } from "@/components/review-panel";
 import { VoidRunButton } from "@/components/void-run-button";
 import { getProjectScope, projectName } from "@/lib/active-project";
+import { pendingNodeCountFor, taggableStepsFor } from "@/lib/taggable-steps";
 import {
   api,
   type AuditPackage,
-  type FailureOntology,
+  type ReviewContext,
   type ReviewRecord,
   type TraceArtifact,
   type TraceEntry,
@@ -285,6 +286,89 @@ function ReviewSummary({ review }: { review: ReviewRecord }) {
           </div>
         ) : null}
       </dl>
+      {review.form ? <GateSummary review={review} /> : null}
+    </div>
+  );
+}
+
+function answerText(a: NonNullable<ReviewRecord["responses"]>[number]): string {
+  if (a.answerText?.length) return a.answerText.join("; ");
+  const v = a.answer;
+  if (v === null || v === undefined || v === "") return "(no answer)";
+  if (Array.isArray(v)) return v.join(", ");
+  if (typeof v === "object") return Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k}: ${x}`).join("; ");
+  return String(v);
+}
+
+const VERDICT_WORDS = { correct: "correct", relabel: "wrong label", wrong_text: "wrong text" } as const;
+
+/** What the reviewer answered on the review gate, as it is on record. */
+function GateSummary({ review }: { review: ReviewRecord }) {
+  const judgements = review.clauseJudgements ?? [];
+  const counts = judgements.reduce<Record<string, number>>((acc, j) => {
+    acc[j.verdict] = (acc[j.verdict] ?? 0) + 1;
+    return acc;
+  }, {});
+  return (
+    <div className="mt-4 border-t border-zinc-300/60 dark:border-zinc-700/60 pt-3 space-y-3 text-sm">
+      <p className="text-xs text-zinc-500">
+        Review gate <span className="font-mono">{review.form!.id}</span> v{review.form!.version} · form sha256{" "}
+        <span className="font-mono">{review.form!.sha256.slice(0, 12)}</span>
+      </p>
+      {review.override ? (
+        <div className="rounded-md border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 p-2.5">
+          <p className="font-medium text-amber-900 dark:text-amber-200">
+            Decision changed by the reviewer: {review.override.aiDecision ?? "no AI decision"} → {review.override.finalDecision}
+          </p>
+          <p className="text-amber-900/90 dark:text-amber-200/90">{review.override.justification}</p>
+        </div>
+      ) : null}
+      {review.responses?.length ? (
+        <dl className="grid grid-cols-1 sm:grid-cols-[minmax(0,14rem)_1fr] gap-x-4 gap-y-1.5">
+          {review.responses.map((a) => (
+            <div key={a.componentId} className="contents">
+              <dt className="text-zinc-600 dark:text-zinc-400">{a.label}</dt>
+              <dd className="text-zinc-900 dark:text-zinc-50">
+                {answerText(a)}
+                {a.reason ? <span className="block text-xs text-zinc-600 dark:text-zinc-400">Reason: {a.reason}</span> : null}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {judgements.length ? (
+        <details>
+          <summary className="cursor-pointer text-zinc-700 dark:text-zinc-300">
+            {judgements.length} clause{judgements.length === 1 ? "" : "s"} judged in the document (
+            {Object.entries(counts)
+              .map(([k, n]) => `${n} ${VERDICT_WORDS[k as keyof typeof VERDICT_WORDS] ?? k}`)
+              .join(", ")}
+            )
+          </summary>
+          <ul className="mt-1.5 space-y-1 text-xs">
+            {judgements.map((j) => (
+              <li key={j.index} className="text-zinc-700 dark:text-zinc-300">
+                <span className="font-mono">{j.anchor}</span> ({j.label}):{" "}
+                {j.verdict === "relabel" ? `relabel to ${j.newLabel}` : VERDICT_WORDS[j.verdict]}
+                {j.note ? ` · ${j.note}` : ""}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+      {review.addedClauses?.length ? (
+        <div>
+          <p className="text-zinc-700 dark:text-zinc-300">Clauses the reviewer added</p>
+          <ul className="mt-1 space-y-1 text-xs">
+            {review.addedClauses.map((a, i) => (
+              <li key={i} className="text-zinc-700 dark:text-zinc-300">
+                <span className="font-medium">{a.label}</span> in {a.filename}: “{a.text.slice(0, 160)}
+                {a.text.length > 160 ? "…" : ""}”
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -343,52 +427,14 @@ export default async function RunDetailPage({
 
   const tone = STATUS_TONE[run.status] ?? STATUS_TONE.queued;
 
-  // Only used to tell the reviewer how much their approval unblocks. A
-  // deleted workflow shouldn't break the page, so fall back to zero.
-  let pendingNodeCount = 0;
-  if (run.status === "awaiting_review") {
-    try {
-      const workflow = await api.workflow(run.workflowId);
-      pendingNodeCount = Math.max(0, workflow.nodes.length - run.trace.length);
-    } catch {
-      pendingNodeCount = 0;
-    }
-  }
-  // Steps the reviewer can tag: those that ran, bound to a failure
-  // ontology in the graph as it executed.
-  let taggableSteps: TaggableStep[] = [];
-  if (run.status === "awaiting_review") {
-    const graphNodes =
-      run.workflowSnapshot?.nodes ??
-      (await api.workflow(run.workflowId).then((w) => w.nodes).catch(() => []));
-    const executed = new Map(run.trace.map((e) => [e.nodeId, e]));
-    const bound = graphNodes.filter(
-      (n) => n.failureOntologyId && executed.has(n.id),
-    );
-    const ids = [...new Set(bound.map((n) => n.failureOntologyId as string))];
-    const ontologies = new Map<string, FailureOntology>();
-    await Promise.all(
-      ids.map((oid) =>
-        api
-          .failureOntology(oid)
-          .then((o) => ontologies.set(oid, o))
-          .catch(() => undefined),
-      ),
-    );
-    taggableSteps = bound.flatMap((n) => {
-      const ontology = ontologies.get(n.failureOntologyId as string);
-      const entry = executed.get(n.id);
-      if (!ontology || !entry) return [];
-      return [
-        {
-          nodeId: n.id,
-          label: entry.label,
-          status: entry.status,
-          ontology,
-          scope: n.failureModeScope ?? [],
-        },
-      ];
-    });
+  // Only used to tell the reviewer how much their approval unblocks.
+  const awaiting = run.status === "awaiting_review" && !run.voidedAt;
+  const pendingNodeCount = awaiting ? await pendingNodeCountFor(run) : 0;
+  const taggableSteps: TaggableStep[] = awaiting ? await taggableStepsFor(run) : [];
+  // A Human Review node with a review gate has its own screen.
+  let gate: ReviewContext | null = null;
+  if (awaiting) {
+    gate = await api.reviewContext(run.id).catch(() => null);
   }
   const { projects } = await getProjectScope();
   const awaitingLabel =
@@ -445,7 +491,23 @@ export default async function RunDetailPage({
             in the ledger, but does not count.
           </div>
         ) : null}
-        {run.status === "awaiting_review" && !run.voidedAt ? (
+        {awaiting && gate?.form ? (
+          <div className="rounded-lg border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/20 p-5 flex flex-wrap items-center gap-4">
+            <div className="flex-1 min-w-0">
+              <h2 className="font-medium text-amber-900 dark:text-amber-200">Awaiting your review</h2>
+              <p className="mt-1 text-sm text-amber-900/90 dark:text-amber-200/90">
+                This run stopped at {awaitingLabel}, which has a review gate: &quot;{gate.form.title}&quot;.
+                {gate.form.layout === "document" ? " You check the clauses in the document itself." : ""}
+              </p>
+            </div>
+            <Link
+              href={`/runs/${run.id}/review`}
+              className="text-sm px-4 py-2 rounded-md bg-amber-600 hover:bg-amber-700 text-white"
+            >
+              Open the review screen →
+            </Link>
+          </div>
+        ) : awaiting ? (
           <ReviewPanel
             initiator={run.initiator}
             runId={run.id}

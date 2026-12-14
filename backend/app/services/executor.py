@@ -29,7 +29,7 @@ from app.models.run import (
     WorkflowSnapshot,
 )
 from app.models.task import Task
-from app.models.workflow import Workflow, WorkflowNode
+from app.models.workflow import Workflow, WorkflowEdge, WorkflowNode
 from app.services import (
     audit,
     clause_extractor,
@@ -41,6 +41,30 @@ from app.services import (
 )
 
 _NODE_STEP_MS = 30
+# Run-state keys the executor keeps for itself. Kept in `state` (not in
+# locals) so they survive a Human Review pause and resume.
+_DEAD_EDGES_KEY = "_dead_edges"
+_SKIPPED_KEY = "_skipped_nodes"
+_SLOT_ORIGIN_KEY = "_slot_origin"
+_DECISION_KEY = "decision_output"
+DECISION_KEY = _DECISION_KEY
+# Set by POST /runs/{id}/review when the reviewer changed the decision on
+# a review gate form. A later Decision Output node keeps it.
+OVERRIDE_SOURCE = "human_review_override"
+
+
+def _override_note(chosen: Any) -> str | None:
+    """One sentence on a reviewer's changed decision, or None."""
+    if not (isinstance(chosen, dict) and chosen.get("source") == OVERRIDE_SOURCE):
+        return None
+    ai = chosen.get("aiDecision") or "none recorded"
+    text = (
+        f"Decision changed at human review by {chosen.get('reviewer') or 'the reviewer'} "
+        f"(AI decision: {ai})."
+    )
+    if chosen.get("justification"):
+        text += f" Justification: {chosen['justification']}"
+    return text
 _FALLBACK_ADAPTER_VERSION = "0.1.0"
 
 # Prefix stamped on every trace summary that is placeholder text rather
@@ -821,7 +845,14 @@ def _build_output(
 ) -> RunOutput:
     types = {entry.node_type for entry in trace}
 
-    decision, confidence = _decision_from_trace(trace, types, state)
+    chosen = state.get(_DECISION_KEY)
+    if isinstance(chosen, dict) and "decision" in chosen:
+        # A Decision Output node ran and said where the decision comes
+        # from. Its choice wins over the default precedence.
+        decision = str(chosen["decision"])
+        confidence = chosen.get("confidence")
+    else:
+        decision, confidence = _decision_from_trace(trace, types, state)
 
     # Only cite what a step actually anchored. There is no fallback: an
     # invented citation ("page 12 §4.2") in a regulatory output is a
@@ -857,6 +888,9 @@ def _build_output(
         explanation = " ".join([explanation, *notes]).strip()
     elif not explanation:
         explanation = "Workflow executed without notable findings."
+    override = _override_note(chosen)
+    if override:
+        explanation = f"{override} {explanation}".strip()
 
     # If any AI step ran with a bound adapter, cite that adapter's version
     # in the audit-relevant decision payload. Otherwise fall back so legacy
@@ -990,9 +1024,31 @@ def execute_workflow(
     reviewed_upto = len(trace)
 
     ordered = _topological_order(workflow)
+    edges_into: dict[str, list[WorkflowEdge]] = defaultdict(list)
+    edges_out: dict[str, list[WorkflowEdge]] = defaultdict(list)
+    for e in workflow.edges:
+        edges_into[e.target].append(e)
+        edges_out[e.source].append(e)
+    # Branching state lives in `state` so it survives a Human Review pause.
+    # A Router marks the edges it did not take as dead; a node runs only
+    # if at least one edge into it is live (its source ran, the edge isn't
+    # dead). Nodes with no incoming edges always run.
+    dead_edges: set[str] = set(state.get(_DEAD_EDGES_KEY) or [])
+    skipped: list[str] = list(state.get(_SKIPPED_KEY) or [])
     for index, node in enumerate(ordered):
         if index < start_index:
             continue
+
+        incoming = edges_into.get(node.id, [])
+        if incoming:
+            ran = {t.node_id for t in trace}
+            if not any(e.source in ran and e.id not in dead_edges for e in incoming):
+                # On a branch a Router did not take (or downstream of one).
+                # Not executed, so no trace entry: the Router's evidence
+                # lists what its choice switched off.
+                skipped.append(node.id)
+                state[_SKIPPED_KEY] = skipped
+                continue
 
         # Human Review parks the run. Everything upstream is already in
         # `state` and the trace; everything downstream waits for a person.
@@ -1404,6 +1460,90 @@ def execute_workflow(
         # Markdown and attaches the rendered payload to the trace entry as
         # an artifact. Optionally writes the same payload to disk at the
         # configured output_path.
+        if node.type == "router":
+            outcome = _run_router_node(node, state, edges_out.get(node.id, []))
+            if outcome.blocked is not None:
+                return _blocked_result(
+                    node, trace, cursor, outcome.blocked,
+                    evidence=outcome.evidence,
+                    downstream=[n.id for n in ordered[index + 1 :]],
+                    adapter_id=adapter_id,
+                    adapter_version=adapter_version,
+                )
+            dead_edges |= outcome.dead_edges
+            state[_DEAD_EDGES_KEY] = sorted(dead_edges)
+            cursor = cursor + timedelta(milliseconds=_NODE_STEP_MS)
+            trace.append(
+                TraceEntry(
+                    nodeId=node.id,
+                    nodeType=node.type,
+                    label=node.label,
+                    group=node.group,
+                    status=outcome.status,
+                    summary=outcome.summary,
+                    startedAt=node_started,
+                    finishedAt=cursor,
+                    evidence=outcome.evidence,
+                )
+            )
+            continue
+
+        if node.type == "decision_output":
+            status, summary, decision_evidence = _run_decision_output_node(
+                node, trace, state
+            )
+            cursor = cursor + timedelta(milliseconds=_NODE_STEP_MS)
+            trace.append(
+                TraceEntry(
+                    nodeId=node.id,
+                    nodeType=node.type,
+                    label=node.label,
+                    group=node.group,
+                    status=status,
+                    summary=summary,
+                    startedAt=node_started,
+                    finishedAt=cursor,
+                    evidence=decision_evidence,
+                )
+            )
+            continue
+
+        if node.type == "report_generator":
+            artifact, status, summary = _run_report_node(
+                node,
+                workflow,
+                trace,
+                state,
+                run_id=run_id,
+                started_at=node_started,
+                review=resume.review if resume is not None else None,
+            )
+            cursor = cursor + timedelta(milliseconds=_NODE_STEP_MS)
+            trace.append(
+                TraceEntry(
+                    nodeId=node.id,
+                    nodeType=node.type,
+                    label=node.label,
+                    group=node.group,
+                    status=status,
+                    summary=summary,
+                    startedAt=node_started,
+                    finishedAt=cursor,
+                    artifact=artifact,
+                    evidence=(
+                        {
+                            "artifactSha256": audit.sha256_text(artifact.content),
+                            "format": artifact.format,
+                            "byteSize": artifact.byte_size,
+                            "savedPath": artifact.saved_path,
+                        }
+                        if artifact is not None
+                        else None
+                    ),
+                )
+            )
+            continue
+
         if node.type == "transformer":
             artifact, status, summary = _run_transformer_node(
                 node, state, run_id=run_id, started_at=node_started
@@ -1535,6 +1675,16 @@ def execute_workflow(
             slot = _OUTPUT_SLOTS.get(node.type)
         if slot:
             state[slot] = _strip_adapter_prefix(step.summary)
+            # Remember which step filled the slot and whether it really ran,
+            # so a Decision Output or Router never treats placeholder text
+            # as a finding.
+            origins = dict(state.get(_SLOT_ORIGIN_KEY) or {})
+            origins[slot] = {
+                "nodeId": node.id,
+                "synthetic": step.synthetic,
+                "status": step.status,
+            }
+            state[_SLOT_ORIGIN_KEY] = origins
 
         cursor = cursor + timedelta(milliseconds=step_ms)
         trace.append(
@@ -1601,6 +1751,11 @@ def _record_review_decision(
                         f"{'Approved' if approved else 'Rejected'} by "
                         f"{review.reviewer} at "
                         f"{review.reviewed_at.isoformat()}.{note}"
+                        + (
+                            f" Changed the decision to {review.override['finalDecision']}."
+                            if review.override
+                            else ""
+                        )
                     ),
                     "finished_at": review.reviewed_at,
                     "synthetic": False,
@@ -1620,6 +1775,17 @@ def _record_review_decision(
                             if review.failure_tags
                             else {}
                         ),
+                        **(
+                            {
+                                "reviewForm": review.form,
+                                "answers": len(review.responses),
+                                "clausesJudged": len(review.clause_judgements),
+                                "clausesAdded": len(review.added_clauses),
+                            }
+                            if review.form
+                            else {}
+                        ),
+                        **({"override": review.override} if review.override else {}),
                     },
                 }
             )
@@ -1918,3 +2084,453 @@ def _blocked_result(
     return ExecutionResult(
         status="failed", output=None, trace=trace, finished_at=cursor
     )
+
+
+# ---------------------------------------------------------------------
+# Router
+# ---------------------------------------------------------------------
+
+ROUTER_OPERATORS: dict[str, str] = {
+    "equals": "is equal to",
+    "not_equals": "is not equal to",
+    "contains": "contains",
+    "gte": "is at least",
+    "lt": "is below",
+    "is_true": "is true",
+    "is_false": "is false",
+    "exists": "has a value",
+}
+_NO_VALUE_OPERATORS = {"is_true", "is_false", "exists"}
+_TRUE_WORDS = {"true", "yes", "passed", "pass", "1"}
+_FALSE_WORDS = {"false", "no", "failed", "fail", "0"}
+
+
+@dataclass
+class _RouterOutcome:
+    status: TraceStatus
+    summary: str
+    evidence: dict[str, Any]
+    dead_edges: set[str] = field(default_factory=set)
+    blocked: str | None = None
+
+
+def _read_path(state: dict[str, Any], path: str) -> tuple[bool, Any]:
+    """Read "a.b.c" from run state. Returns (found, value)."""
+    current: Any = state
+    for part in path.split("."):
+        if isinstance(current, dict) and part in current:
+            current = current[part]
+        else:
+            return False, None
+    return True, current
+
+
+def _as_bool(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in _TRUE_WORDS:
+        return True
+    if text in _FALSE_WORDS:
+        return False
+    return None
+
+
+def _evaluate(operator: str, actual: Any, expected: str) -> tuple[bool | None, str | None]:
+    """(result, problem). Result None means it could not be evaluated."""
+    if operator == "exists":
+        return actual is not None and str(actual).strip() != "", None
+    if operator in ("is_true", "is_false"):
+        as_bool = _as_bool(actual)
+        if as_bool is None:
+            return None, f"value {str(actual)[:60]!r} is not true or false"
+        return as_bool if operator == "is_true" else not as_bool, None
+    if operator in ("gte", "lt"):
+        try:
+            number = float(actual)
+            limit = float(expected)
+        except (TypeError, ValueError):
+            return None, f"cannot compare {str(actual)[:60]!r} with {expected!r} as numbers"
+        return (number >= limit) if operator == "gte" else (number < limit), None
+    text = str(actual).strip().lower()
+    want = expected.strip().lower()
+    if operator == "equals":
+        return text == want, None
+    if operator == "not_equals":
+        return text != want, None
+    if operator == "contains":
+        return want in text, None
+    return None, f"unknown operator {operator!r}"
+
+
+def _run_router_node(
+    node: WorkflowNode, state: dict[str, Any], out_edges: list[WorkflowEdge]
+) -> _RouterOutcome:
+    """Check one condition on the run state and switch off the other branch.
+
+    A misconfigured Router stops the run: guessing a branch would put a
+    decision on record that the workflow's author never defined. A
+    condition that can't be evaluated (the value is missing, or isn't a
+    number) takes the "no" branch and flags the step, so a person sees it.
+    """
+    config = node.config or {}
+    path = str(config.get("field") or "").strip()
+    operator = str(config.get("operator") or "").strip()
+    expected = str(config.get("value") if config.get("value") is not None else "").strip()
+    yes_target = str(config.get("true_target") or "").strip()
+    no_target = str(config.get("false_target") or "").strip()
+    targets = {e.target for e in out_edges}
+    evidence: dict[str, Any] = {
+        "field": path,
+        "operator": operator,
+        "value": expected,
+        "trueTarget": yes_target,
+        "falseTarget": no_target or None,
+    }
+
+    problem: str | None = None
+    if not path:
+        problem = "no field to check is set"
+    elif operator not in ROUTER_OPERATORS:
+        problem = f"operator {operator!r} is not one of {', '.join(ROUTER_OPERATORS)}"
+    elif operator not in _NO_VALUE_OPERATORS and not expected:
+        problem = f"operator {operator!r} needs a value to compare with"
+    elif not yes_target:
+        problem = "no 'yes' branch is chosen"
+    elif yes_target not in targets:
+        problem = f"the 'yes' branch {yes_target!r} is not connected to this Router"
+    elif no_target and no_target not in targets:
+        problem = f"the 'no' branch {no_target!r} is not connected to this Router"
+    elif no_target == yes_target:
+        problem = "the 'yes' and 'no' branches are the same node"
+    else:
+        stray = sorted(targets - {yes_target, no_target})
+        if stray:
+            problem = (
+                "it has connections that are neither the 'yes' nor the 'no' "
+                f"branch: {', '.join(stray)}"
+            )
+    if problem is not None:
+        return _RouterOutcome(
+            status="error",
+            summary="",
+            evidence=evidence,
+            blocked=f"Router {node.label!r} is not set up correctly: {problem}.",
+        )
+
+    found, actual = _read_path(state, path)
+    flagged: str | None = None
+    if not found or actual is None:
+        result: bool | None = None
+        flagged = f"'{path}' has no value at this point in the run"
+    else:
+        result, flagged = _evaluate(operator, actual, expected)
+    took_yes = bool(result)
+    chosen = yes_target if took_yes else (no_target or None)
+    dead = {
+        e.id
+        for e in out_edges
+        if e.target != chosen
+    }
+    evidence.update(
+        {
+            "actual": None if actual is None else str(actual)[:200],
+            "result": result,
+            "chosenTarget": chosen,
+            "deadEdgeIds": sorted(dead),
+        }
+    )
+    phrase = ROUTER_OPERATORS[operator]
+    condition = f"'{path}' {phrase}" + ("" if operator in _NO_VALUE_OPERATORS else f" {expected!r}")
+    where = f"to {chosen}" if chosen else "nowhere (this path ends here)"
+    if flagged is not None:
+        evidence["problem"] = flagged
+        return _RouterOutcome(
+            status="warn",
+            summary=(
+                f"Could not check whether {condition}: {flagged}. Took the "
+                f"'no' branch {where}; please check this route."
+            ),
+            evidence=evidence,
+            dead_edges=dead,
+        )
+    return _RouterOutcome(
+        status="ok",
+        summary=(
+            f"Checked whether {condition} (value {str(actual)[:60]!r}): "
+            f"{'yes' if took_yes else 'no'}. Routed {where}."
+        ),
+        evidence=evidence,
+        dead_edges=dead,
+    )
+
+
+# ---------------------------------------------------------------------
+# Decision Output
+# ---------------------------------------------------------------------
+
+DECISION_SOURCES = ("auto", "validation", "ai_confidence", "ai_output")
+
+
+def _run_decision_output_node(
+    node: WorkflowNode, trace: list[TraceEntry], state: dict[str, Any]
+) -> tuple[TraceStatus, str, dict[str, Any]]:
+    """Fix the run's decision, and say exactly where it came from.
+
+    Without this node the decision is picked by a default precedence
+    (rules, then measured confidence, then the last AI answer). With it,
+    the workflow's author names the source, and a source that has nothing
+    to offer yields "No decision produced" rather than falling through to
+    something else.
+    """
+    config = node.config or {}
+    source = str(config.get("decision_from") or "auto").strip()
+    slot = str(config.get("slot") or "").strip()
+    evidence: dict[str, Any] = {"decisionFrom": source}
+    existing = state.get(_DECISION_KEY)
+    if _override_note(existing):
+        # A reviewer changed the decision at an earlier Human Review gate.
+        # Their decision stands; recomputing it from the AI would undo it.
+        evidence.update(
+            {
+                "decision": existing["decision"],
+                "confidence": None,
+                "keptOverride": True,
+                "reviewer": existing.get("reviewer"),
+            }
+        )
+        return (
+            "ok",
+            f"Decision: {existing['decision']} (changed at human review by "
+            f"{existing.get('reviewer') or 'the reviewer'}; kept).",
+            evidence,
+        )
+    decision: str | None = None
+    confidence: float | None = None
+    problem: str | None = None
+
+    if source not in DECISION_SOURCES:
+        problem = f"unknown decision source {source!r}"
+    elif source == "auto":
+        types = {e.node_type for e in trace}
+        decision, confidence = _decision_from_trace(trace, types, state)
+        if decision == "No decision produced":
+            problem = "no earlier step produced anything to decide on"
+    elif source == "validation":
+        validation = state.get("validation_result")
+        if isinstance(validation, dict) and validation.get("rules"):
+            ok = int(validation.get("failed", 0)) == 0 and int(validation.get("errored", 0)) == 0
+            decision = "Validation passed" if ok else "Validation failed"
+            confidence = float(validation.get("score", 0.0))
+        else:
+            problem = "no Validator ran before this node"
+    elif source == "ai_confidence":
+        measured = state.get("ai_confidence")
+        verdict = state.get("ai_verdict")
+        if isinstance(measured, (int, float)) and verdict:
+            decision, confidence = str(verdict), float(measured)
+        else:
+            problem = "no AI Confidence Filter measured a confidence before this node"
+    else:  # ai_output
+        evidence["slot"] = slot
+        origin = (state.get(_SLOT_ORIGIN_KEY) or {}).get(slot)
+        value = state.get(slot) if slot else None
+        if not slot:
+            problem = "no AI output slot is chosen"
+        elif value in (None, ""):
+            problem = f"the AI output '{slot}' is empty or was not produced"
+        elif origin and origin.get("synthetic"):
+            problem = (
+                f"the AI output '{slot}' is placeholder text (no model ran), "
+                "so it is not a decision"
+            )
+        else:
+            head = str(value).strip().splitlines()[0].strip()
+            decision = head[:80] or None
+            if decision is None:
+                problem = f"the AI output '{slot}' is empty"
+
+    if problem is not None or decision is None:
+        state[_DECISION_KEY] = {
+            "decision": "No decision produced",
+            "confidence": None,
+            "source": source,
+        }
+        evidence.update({"decision": "No decision produced", "confidence": None, "problem": problem})
+        return (
+            "warn",
+            f"No decision produced: {problem}.",
+            evidence,
+        )
+    state[_DECISION_KEY] = {
+        "decision": decision,
+        "confidence": confidence,
+        "source": source,
+    }
+    evidence.update({"decision": decision, "confidence": confidence})
+    conf = "not measured" if confidence is None else f"{confidence:.2f}"
+    return (
+        "ok",
+        f"Decision: {decision} (confidence {conf}; taken from {source}).",
+        evidence,
+    )
+
+
+# ---------------------------------------------------------------------
+# Report Generator
+# ---------------------------------------------------------------------
+
+
+def _run_report_node(
+    node: WorkflowNode,
+    workflow: Workflow,
+    trace: list[TraceEntry],
+    state: dict[str, Any],
+    *,
+    run_id: str | None,
+    started_at: datetime,
+    review: "ReviewRecord | None",
+) -> tuple[TraceArtifact, TraceStatus, str]:
+    """Write a readable Markdown report of the run so far.
+
+    The report is for people who will not open the app: the decision,
+    where it came from, every step with its status, the sources, the
+    review, and a plain list of what weakens the result. It is attached
+    to the step (downloadable) and its sha256 is on the record, so a copy
+    found later can be matched to this run.
+    """
+    config = node.config or {}
+    title = str(config.get("title") or "").strip() or f"{workflow.name} report"
+    include_prompts = _as_bool(config.get("include_prompts")) is True
+    output_path = str(config.get("output_path") or "").strip()
+
+    chosen = state.get(_DECISION_KEY)
+    if isinstance(chosen, dict) and "decision" in chosen:
+        decision, confidence = str(chosen["decision"]), chosen.get("confidence")
+        decided_by = _override_note(chosen) or f"Decision Output node (source: {chosen.get('source')})"
+    else:
+        types = {e.node_type for e in trace}
+        decision, confidence = _decision_from_trace(trace, types, state)
+        decided_by = "default precedence (no Decision Output node ran before this report)"
+
+    lines: list[str] = [f"# {title}", ""]
+    lines.append(f"- Run: `{run_id or 'not stored yet'}`")
+    lines.append(f"- Workflow: {workflow.name} (v{workflow.version})")
+    lines.append(f"- Written: {audit.iso_utc(started_at)}")
+    lines.append("")
+    lines.append("## Decision")
+    lines.append("")
+    conf = "not measured" if confidence is None else f"{float(confidence):.2f}"
+    lines.append(f"**{decision}** (confidence {conf})")
+    lines.append("")
+    lines.append(f"Decided by: {decided_by.rstrip('.')}.")
+    lines.append("")
+
+    sources = list(state.get("clause_sources") or [])
+    lines.append("## Sources")
+    lines.append("")
+    if sources:
+        lines.extend(f"- {src}" for src in sources)
+    else:
+        lines.append("No step produced a source reference.")
+    lines.append("")
+
+    if review is not None:
+        lines.append("## Human review")
+        lines.append("")
+        lines.append(
+            f"{review.decision.capitalize()} by {review.reviewer} at "
+            f"{audit.iso_utc(review.reviewed_at)}."
+            + (f" Note: {review.note}" if review.note else "")
+        )
+        lines.append("")
+
+    lines.append("## Steps")
+    lines.append("")
+    lines.append("| # | Step | Type | Status | Model | Result |")
+    lines.append("|---|------|------|--------|-------|--------|")
+    for i, entry in enumerate(trace, start=1):
+        status = entry.status + (" (placeholder)" if entry.synthetic else "")
+        identity = (entry.evidence or {}).get("modelIdentity") or {}
+        model = entry.model or ""
+        if identity.get("digest"):
+            model += f" @{str(identity['digest'])[:19]}"
+        elif identity.get("weightsSha256"):
+            model += f" weights {str(identity['weightsSha256'])[:12]}"
+        result = _strip_adapter_prefix(entry.summary).replace("\n", " ").replace("|", "/")
+        lines.append(
+            f"| {i} | {entry.label} | {entry.node_type} | {status} | {model} | {result[:200]} |"
+        )
+    lines.append("")
+
+    skipped = list(state.get(_SKIPPED_KEY) or [])
+    if skipped:
+        lines.append(f"Not run (branch not taken): {', '.join(skipped)}.")
+        lines.append("")
+
+    caveats: list[str] = []
+    placeholders = [e for e in trace if e.synthetic]
+    if placeholders:
+        caveats.append(
+            "Placeholder output (no model or no implementation): "
+            + ", ".join(e.label for e in placeholders)
+            + ". This is not a completed assessment."
+        )
+    flagged = [e for e in trace if e.status in ("warn", "error") and not e.synthetic]
+    if flagged:
+        caveats.append("Flagged steps: " + ", ".join(e.label for e in flagged) + ".")
+    if review is None and any(e.node_type == "human_review" for e in trace):
+        caveats.append("A human review step was reached but not signed off.")
+    lines.append("## What to be careful about")
+    lines.append("")
+    if caveats:
+        lines.extend(f"- {c}" for c in caveats)
+    else:
+        lines.append("Nothing flagged so far. The full audit record is the reference.")
+    lines.append("")
+
+    if include_prompts:
+        lines.append("## Prompts")
+        lines.append("")
+        for entry in trace:
+            if entry.prompt:
+                lines.append(f"### {entry.label}")
+                lines.append("")
+                lines.append("```")
+                lines.append(entry.prompt)
+                lines.append("```")
+                lines.append("")
+
+    lines.append(
+        "This report is a summary. The audit record of the run "
+        "(GET /runs/{id}/audit) is complete and hash-verified."
+    )
+    content = "\n".join(lines) + "\n"
+    rendered = transformer.Rendered(
+        content=content, content_type="text/markdown", extension="md"
+    )
+
+    saved_path: str | None = None
+    write_error: str | None = None
+    if output_path:
+        try:
+            target_dir = Path(output_path)
+            target_dir.mkdir(parents=True, exist_ok=True)
+            full = target_dir / _artifact_filename(node, "markdown", run_id, started_at)
+            full.write_text(content, encoding="utf-8")
+            saved_path = str(full)
+        except OSError as exc:
+            write_error = str(exc)
+
+    artifact = _build_artifact(
+        node, "markdown", rendered, "report", run_id, started_at, output_path=saved_path
+    )
+    size = f"{len(content.encode('utf-8')):,} bytes"
+    if write_error:
+        return (
+            artifact,
+            "warn",
+            f"Wrote report '{title}' ({size}) but saving to {output_path!r} failed: {write_error}",
+        )
+    where = f" and saved it to {saved_path}" if saved_path else ""
+    return artifact, "ok", f"Wrote report '{title}' ({size}){where}."

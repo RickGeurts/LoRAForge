@@ -35,6 +35,7 @@ If the backend is down the pages degrade gracefully with an inline notice.
 - `/tasks`, `/tasks/new`, `/tasks/[id]`, `/tasks/[id]/edit` — Task registry CRUD
 - `/finetune`, `/finetune/[id]` — Fine-tune jobs with live progress bar + ETA
 - `/runs`, `/runs/[id]` — Run history + per-node trace
+- `/runs/[id]/review` — Reviewer screen for a Human Review node with a review gate: the form, the document pane and the sign-off bar. The gate itself is designed from the Human Review node's drawer in the workflow editor (`components/review-gate/`).
 - `/settings` — Ollama status, base URL, available models
 
 ## Notes for agents

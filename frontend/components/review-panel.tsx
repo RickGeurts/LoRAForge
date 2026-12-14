@@ -21,7 +21,7 @@ export type TaggableStep = {
 };
 
 /** Modes offered for a step: its scoped branches, grouped by category. */
-function groupedModes(step: TaggableStep): { category: FailureMode; modes: FailureMode[] }[] {
+export function groupedModes(step: TaggableStep): { category: FailureMode; modes: FailureMode[] }[] {
   const { modes } = step.ontology;
   const byParent = new Map<string | null, FailureMode[]>();
   for (const m of modes) {

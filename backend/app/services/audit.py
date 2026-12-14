@@ -566,6 +566,7 @@ def render_markdown(package: dict[str, Any]) -> str:
                     f"  - {tag['nodeLabel']}: {path} "
                     f"(ontology `{tag['ontologyId']}` v{tag['ontologyVersion']})"
                 )
+        lines.extend(_review_gate_lines(review))
         lines.append("")
 
     lines.append("## Execution trail")
@@ -619,3 +620,63 @@ def render_markdown(package: dict[str, Any]) -> str:
             lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _answer_text(entry: dict[str, Any]) -> str:
+    if entry.get("answerText"):
+        return "; ".join(str(x) for x in entry["answerText"])
+    answer = entry.get("answer")
+    if answer in (None, "", [], {}):
+        return "(no answer)"
+    if isinstance(answer, dict):
+        return ", ".join(f"{k}: {v}" for k, v in answer.items())
+    if isinstance(answer, list):
+        return ", ".join(str(x) for x in answer)
+    return str(answer)
+
+
+def _review_gate_lines(review: dict[str, Any]) -> list[str]:
+    """The review gate form's answers, as the reviewer gave them."""
+    form = review.get("form")
+    if not form:
+        return []
+    out = [
+        f"- Review form: `{form.get('id')}` v{form.get('version')} "
+        f"(sha256 `{short(form.get('sha256'))}`)"
+    ]
+    override = review.get("override")
+    if override:
+        out.append(
+            f"- **Decision changed by the reviewer**: {override.get('aiDecision') or '—'} "
+            f"→ {override.get('finalDecision')}. Justification: {override.get('justification') or '—'}"
+        )
+    responses = review.get("responses") or []
+    if responses:
+        out.append("- Answers:")
+        for r in responses:
+            line = f"  - {r.get('label')}: {_answer_text(r)}"
+            if r.get("reason"):
+                line += f" (reason: {r['reason']})"
+            out.append(line)
+    for item in review.get("shownBecause") or []:
+        out.append(f"- `{item.get('componentId')}` was shown because {item.get('condition')}")
+    judgements = review.get("clauseJudgements") or []
+    if judgements:
+        out.append("- Clauses judged in the document:")
+        for j in judgements:
+            verdict = j.get("verdict")
+            if verdict == "relabel":
+                verdict = f"relabel {j.get('label')} → {j.get('newLabel')}"
+            line = f"  - {j.get('anchor') or j.get('index')} ({j.get('label')}): {verdict}"
+            if j.get("note"):
+                line += f" ({j['note']})"
+            out.append(line)
+    added = review.get("addedClauses") or []
+    if added:
+        out.append("- Clauses the reviewer added:")
+        for a in added:
+            out.append(
+                f"  - {a.get('label')} in {a.get('filename')} at {a.get('start')}–{a.get('end')} "
+                f"(sha256 `{short(a.get('textSha256'))}`)"
+            )
+    return out

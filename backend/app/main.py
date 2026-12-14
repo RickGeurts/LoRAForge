@@ -14,6 +14,7 @@ from app.routers import (
     ledger,
     ollama,
     projects,
+    review_gate,
     rules,
     runs,
     tasks,
@@ -56,6 +57,7 @@ app.include_router(datasets.router)
 app.include_router(documents.router)
 app.include_router(workflows.router)
 app.include_router(templates.router)
+app.include_router(review_gate.router)
 app.include_router(runs.router)
 app.include_router(finetune.router)
 app.include_router(ollama.router)

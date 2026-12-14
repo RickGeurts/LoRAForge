@@ -1,5 +1,4 @@
 import { FineTuneHistory } from "@/components/finetune-history";
-import { FineTunePipeline } from "@/components/finetune-pipeline";
 import { FineTuneForm } from "@/components/finetune-form";
 import { PageHeader } from "@/components/page-header";
 import { api } from "@/lib/api";
@@ -34,7 +33,6 @@ export default async function FineTunePage() {
           </div>
         ) : null}
 
-        <FineTunePipeline />
         <FineTuneForm datasets={datasets} models={models} tasks={tasks} />
         <FineTuneHistory initialRuns={runs} tasks={tasks} />
       </section>

@@ -10,6 +10,7 @@ filesystem are trusted.
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -131,14 +132,64 @@ def _read_docx(target: Path) -> str:
 
 @dataclass(frozen=True)
 class LoadedDocument:
+    """A document as read, with the fingerprints an audit record needs.
+
+    `sha256` covers the file on disk byte for byte — it answers "was this
+    the document that was assessed?" even after the file is moved,
+    renamed or republished. `text_sha256` covers the extracted text,
+    which is what the model actually saw: the two differ whenever the
+    extractor changes (a pypdf upgrade, say), and an audit that recorded
+    only one of them could not tell a changed document from a changed
+    reading of it.
+    """
+
     filename: str
     text: str
+    sha256: str = ""
+    byte_size: int = 0
+    text_sha256: str = ""
+
+    @property
+    def text_chars(self) -> int:
+        return len(self.text)
+
+    def as_evidence(self) -> dict[str, object]:
+        return {
+            "filename": self.filename,
+            "sha256": self.sha256,
+            "byteSize": self.byte_size,
+            "textSha256": self.text_sha256,
+            "textChars": self.text_chars,
+        }
+
+
+def load_document(path: str, filename: str) -> LoadedDocument:
+    """Read one file's text alongside the digests of its bytes.
+
+    Hashing here rather than in the caller means the digest is taken from
+    the same read that produced the text, so the two can't drift.
+    """
+    text = read_file(path, filename)
+    target = _resolve_dir(path) / filename
+    try:
+        raw = target.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        size = len(raw)
+    except OSError:
+        # Text extraction already succeeded, so a failure here is a
+        # vanished or unreadable file: record the gap rather than losing
+        # the document.
+        digest, size = "", 0
+    return LoadedDocument(
+        filename=filename,
+        text=text,
+        sha256=digest,
+        byte_size=size,
+        text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    )
 
 
 def read_all_files(path: str) -> list[LoadedDocument]:
     """Read every supported file in the directory in name order."""
     entries = list_files(path)
-    out: list[LoadedDocument] = []
-    for entry in entries:
-        out.append(LoadedDocument(filename=entry.name, text=read_file(path, entry.name)))
-    return out
+    return [load_document(path, entry.name) for entry in entries]

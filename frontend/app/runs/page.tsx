@@ -62,7 +62,9 @@ export default async function RunsPage() {
                       <p className="mt-2 text-sm text-zinc-900 dark:text-zinc-50">
                         {r.output.decision}{" "}
                         <span className="text-zinc-500">
-                          ({Math.round(r.output.confidence * 100)}% confidence)
+                          {r.output.confidence === null
+                            ? "(confidence not measured)"
+                            : `(${Math.round(r.output.confidence * 100)}% confidence)`}
                         </span>
                       </p>
                       <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400 line-clamp-2">

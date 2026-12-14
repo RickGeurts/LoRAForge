@@ -26,10 +26,12 @@ from app.models.run import (
     TraceArtifact,
     TraceEntry,
     TraceStatus,
+    WorkflowSnapshot,
 )
 from app.models.task import Task
 from app.models.workflow import Workflow, WorkflowNode
 from app.services import (
+    audit,
     clause_extractor,
     document_loader,
     ollama_client,
@@ -39,6 +41,18 @@ from app.services import (
 
 _NODE_STEP_MS = 30
 _FALLBACK_ADAPTER_VERSION = "0.1.0"
+
+# Prefix stamped on every trace summary that is placeholder text rather
+# than output from the component the node names. Machine-readable via
+# TraceEntry.synthetic; the prefix is there so the string is self-marking
+# wherever it travels — a copied summary, a CSV export, a screenshot.
+_PLACEHOLDER_MARK = "[PLACEHOLDER — not model output]"
+# How much of a rendered prompt to keep verbatim in the trace. The hash
+# always covers the full text, so truncation cannot conceal a swap.
+_PROMPT_RECORD_LIMIT = 20_000
+# Per-chunk prompts in a map-reduce step are kept shorter still: a long
+# document can produce dozens of them.
+_CHUNK_PROMPT_RECORD_LIMIT = 4_000
 
 
 @dataclass
@@ -165,8 +179,7 @@ def _load_documents(
         return None, [], "no path configured"
     try:
         if filename:
-            text = document_loader.read_file(path, filename)
-            docs = [document_loader.LoadedDocument(filename=filename, text=text)]
+            docs = [document_loader.load_document(path, filename)]
         else:
             docs = document_loader.read_all_files(path)
     except document_loader.DocumentLoaderError as exc:
@@ -243,7 +256,92 @@ def _topological_order(workflow: Workflow) -> list[WorkflowNode]:
     return ordered
 
 
+@dataclass
+class AiStep:
+    """Outcome of one AI node, with the evidence an audit needs.
+
+    Replaces the old 5-tuple: the extra fields (what the model was asked,
+    which template rendered it, whether a model ran at all) are the whole
+    point of an auditable AI step, and threading them positionally was how
+    they got left out in the first place.
+    """
+
+    status: TraceStatus
+    summary: str
+    model: str | None = None
+    total_tokens: int | None = None
+    latency_ms: int | None = None
+    prompt: str | None = None
+    prompt_hash: str | None = None
+    prompt_chars: int | None = None
+    system_prompt: str | None = None
+    task_id: str | None = None
+    task_template_hash: str | None = None
+    synthetic: bool = False
+    evidence: dict[str, Any] | None = None
+
+
+def _record_prompt(prompt: str, limit: int = _PROMPT_RECORD_LIMIT) -> str:
+    """Prompt text for storage: full under the limit, marked when cut."""
+    if len(prompt) <= limit:
+        return prompt
+    dropped = len(prompt) - limit
+    return (
+        prompt[:limit]
+        + f"\n\n…[truncated for storage: {dropped:,} further chars; "
+        "promptHash covers the full text]"
+    )
+
+
+def _task_fingerprint(task: Task | None) -> tuple[str | None, str | None]:
+    """(task id, sha256 of its prompt template as it stood at run time)."""
+    if task is None:
+        return None, None
+    return task.id, audit.sha256_text(task.prompt_template or "")
+
+
+def _render_prompt(template: str, state: dict[str, Any]) -> str:
+    """Render a task template against run state, tolerating absent keys."""
+    format_inputs = _PermissiveInputs(state)
+    format_inputs.setdefault("document", "the input document")
+    return template.format_map(format_inputs)
+
+
+def _placeholder_step(
+    node: WorkflowNode,
+    state: dict[str, Any],
+    *,
+    reason: str,
+    status: TraceStatus = "warn",
+    task: Task | None = None,
+) -> AiStep:
+    """A step that did not do what its node type claims.
+
+    Every path that once quietly substituted a canned finding — Ollama
+    unreachable, no prompt template, inference error, node type with no
+    implementation — comes through here, so the trail marks it as
+    placeholder instead of passing it off as a result.
+    """
+    _, canned = _mock_summary(node, state)
+    task_id, template_hash = _task_fingerprint(task)
+    return AiStep(
+        status=status,
+        summary=f"{_PLACEHOLDER_MARK} {reason} Illustrative text: {canned}",
+        synthetic=True,
+        task_id=task_id,
+        task_template_hash=template_hash,
+        evidence={"placeholderReason": reason},
+    )
+
+
 def _mock_summary(node: WorkflowNode, inputs: dict[str, Any]) -> tuple[TraceStatus, str]:
+    """Canned illustrative text for a node type.
+
+    NOT a result. Every caller must route through `_placeholder_step` so
+    the string reaches the trace marked as placeholder — these sentences
+    name clause sections and rule counts that no component computed, and
+    unmarked they are indistinguishable from findings.
+    """
     doc = inputs.get("document") or "input document"
     summaries: dict[str, tuple[TraceStatus, str]] = {
         "document_handler": ("ok", f"Loaded document '{doc}'."),
@@ -271,24 +369,30 @@ def _run_hf_node(
     inputs: dict[str, Any],
     adapter: Adapter,
     task: Task | None,
-) -> tuple[TraceStatus, str, str | None, int | None, int | None]:
+) -> AiStep:
     """Run inference against the adapter's local LoRA weights via HF.
 
-    Returns (status, summary, model, total_tokens, latency_ms). On any
-    failure (missing weights, load error, generation error) falls back to
-    the mock summary with a 'warn' status — runs always finish.
+    On any failure (missing weights, load error, generation error) the
+    step degrades to a marked placeholder with `warn` status — runs
+    always finish, but never by passing canned text off as a result.
 
     `inputs` is the live state dict — it includes whatever previous nodes
     put there (prospectus_text, clauses, etc.).
     """
     template = task.prompt_template if task else ""
+    task_id, template_hash = _task_fingerprint(task)
     if not template:
-        status, summary = _mock_summary(node, inputs)
-        return status, summary, None, None, None
+        return _placeholder_step(
+            node,
+            inputs,
+            reason=(
+                "No prompt template is bound to this node, so no inference "
+                "was performed."
+            ),
+            task=task,
+        )
 
-    format_inputs = _PermissiveInputs(inputs)
-    format_inputs.setdefault("document", "the input document")
-    prompt = template.format_map(format_inputs)
+    prompt = _render_prompt(template, inputs)
 
     from app.services import hf_inference
 
@@ -298,23 +402,40 @@ def _run_hf_node(
         weights_path=adapter.weights_path or "",
     )
 
-    prefix = f"[adapter {adapter.id} v{adapter.version} (LoRA on local weights)] "
-    if result.error:
-        _, mock = _mock_summary(node, inputs)
-        return (
-            "warn",
-            f"[LoRA inference failed: {result.error}] " + mock,
-            None,
-            None,
-            None,
-        )
+    recorded_prompt = _record_prompt(prompt)
+    prompt_hash = audit.sha256_text(prompt)
 
-    return (
-        "ok",
-        prefix + result.response,
-        result.model,
-        result.total_tokens,
-        result.latency_ms,
+    if result.error:
+        step = _placeholder_step(
+            node,
+            inputs,
+            reason=f"LoRA inference failed ({result.error}).",
+            task=task,
+        )
+        # The prompt was built and dispatched; it belongs on the record
+        # even though nothing came back.
+        step.prompt = recorded_prompt
+        step.prompt_hash = prompt_hash
+        step.prompt_chars = len(prompt)
+        return step
+
+    prefix = f"[adapter {adapter.id} v{adapter.version} (LoRA on local weights)] "
+    return AiStep(
+        status="ok",
+        summary=prefix + result.response,
+        model=result.model,
+        total_tokens=result.total_tokens,
+        latency_ms=result.latency_ms,
+        prompt=recorded_prompt,
+        prompt_hash=prompt_hash,
+        prompt_chars=len(prompt),
+        task_id=task_id,
+        task_template_hash=template_hash,
+        evidence={
+            "inference": "local-lora",
+            "baseModel": adapter.base_model,
+            "weightsPath": adapter.weights_path,
+        },
     )
 
 
@@ -325,8 +446,8 @@ def _run_ai_node(
     task: Task | None,
     *,
     prefix: str = "",
-) -> tuple[TraceStatus, str, str | None, int | None, int | None]:
-    """Call Ollama for AI nodes, falling back to the mock summary on failure.
+) -> AiStep:
+    """Call Ollama for AI nodes, degrading to a marked placeholder on failure.
 
     When the prompt template references {document_text} and the document
     is larger than the chunk budget, dispatches to a map-reduce pass so
@@ -335,38 +456,106 @@ def _run_ai_node(
 
     `task` is the resolved Task for this node (its prompt template is the
     source of truth). `prefix` lets the caller prepend a short note (e.g.
-    base-model fallback warning) to the rendered summary. Returns
-    (status, summary, model, total_tokens, latency_ms).
+    base-model fallback warning) to the rendered summary.
     """
     template = task.prompt_template if task else ""
+    task_id, template_hash = _task_fingerprint(task)
     if not template:
-        status, summary = _mock_summary(node, inputs)
-        return status, prefix + summary, None, None, None
+        return _placeholder_step(
+            node,
+            inputs,
+            reason=(
+                "No prompt template is bound to this node, so the model was "
+                "never called."
+            ),
+            task=task,
+        )
 
     chunk_chars, overlap = _chunk_params(node)
-    doc_text = str(inputs.get("document_text") or "")
-    if "{document_text}" in template and len(doc_text) > chunk_chars:
+    prompt = _render_prompt(template, inputs)
+    chunk_key = _oversized_input(template, inputs, prompt, chunk_chars)
+    if chunk_key is not None:
         return _run_ai_node_chunked(
             node, inputs, model, task,
             prefix=prefix, chunk_chars=chunk_chars, overlap=overlap,
+            chunk_key=chunk_key,
         )
 
-    format_inputs = _PermissiveInputs(inputs)
-    format_inputs.setdefault("document", "the input document")
-    prompt = template.format_map(format_inputs)
     result = ollama_client.generate(prompt, system=_AI_SYSTEM_PROMPT, model=model)
 
-    if result.stub or not result.response:
-        status, summary = _mock_summary(node, inputs)
-        return status, prefix + summary, None, None, None
+    recorded_prompt = _record_prompt(prompt)
+    prompt_hash = audit.sha256_text(prompt)
 
-    return (
-        "ok",
-        prefix + result.response,
-        result.model,
-        result.total_tokens,
-        result.latency_ms,
+    if result.stub or not result.response:
+        step = _placeholder_step(
+            node,
+            inputs,
+            reason=(
+                "The model returned nothing"
+                f"{f' ({result.error})' if result.error else ''}, so no "
+                "analysis was performed."
+            ),
+            task=task,
+        )
+        step.prompt = recorded_prompt
+        step.prompt_hash = prompt_hash
+        step.prompt_chars = len(prompt)
+        step.system_prompt = _AI_SYSTEM_PROMPT
+        return step
+
+    return AiStep(
+        status="ok",
+        summary=prefix + result.response,
+        model=result.model,
+        total_tokens=result.total_tokens,
+        latency_ms=result.latency_ms,
+        prompt=recorded_prompt,
+        prompt_hash=prompt_hash,
+        prompt_chars=len(prompt),
+        system_prompt=_AI_SYSTEM_PROMPT,
+        task_id=task_id,
+        task_template_hash=template_hash,
+        evidence={"inference": "ollama"},
     )
+
+
+_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+
+
+def _oversized_input(
+    template: str,
+    inputs: dict[str, Any],
+    prompt: str,
+    chunk_chars: int,
+) -> str | None:
+    """Which run-state slot to map-reduce over, if the prompt is too long.
+
+    The trigger used to be "the template mentions {document_text}", which
+    missed every other way a prompt gets large. Once the clause extractor
+    started returning a real prospectus's conditions, {clauses} rendered
+    to well over a hundred thousand characters and went to the model in
+    one piece — the same failure, through a different placeholder.
+
+    So the question asked here is about the rendered prompt, not the
+    template, and the slot chunked is simply the largest one the template
+    actually reads. Returns None when the prompt fits, or when it is long
+    for some reason no single slot explains (a vast template), since
+    chunking could not help with that.
+    """
+    if len(prompt) <= chunk_chars:
+        return None
+    candidates = {
+        name: value
+        for name in set(_PLACEHOLDER.findall(template))
+        if isinstance(value := inputs.get(name), str) and value
+    }
+    if not candidates:
+        return None
+    largest = max(candidates, key=lambda name: len(candidates[name]))
+    # Chunking only helps if that slot is what made the prompt big.
+    if len(candidates[largest]) <= chunk_chars // 2:
+        return None
+    return largest
 
 
 def _chunk_params(node: WorkflowNode) -> tuple[int, int]:
@@ -395,19 +584,29 @@ def _chunk_params(node: WorkflowNode) -> tuple[int, int]:
 
 
 def _split_document_text(text: str, chunk_chars: int, overlap: int) -> list[str]:
-    """Sliding-window chunker. Returns the original text in one piece if
-    it already fits."""
+    """Sliding-window chunker, preferring to break at a line boundary.
+
+    Returns the original text in one piece if it already fits. When the
+    window lands mid-line it backs up to the last newline in the final
+    quarter of the window: a chunk of clause lines then starts and ends on
+    whole clauses, instead of handing the model half a sentence and
+    calling it a clause.
+    """
     if len(text) <= chunk_chars:
         return [text]
-    step = max(1, chunk_chars - overlap)
     chunks: list[str] = []
     start = 0
     while start < len(text):
         end = min(start + chunk_chars, len(text))
+        if end < len(text):
+            window_floor = start + (chunk_chars * 3) // 4
+            newline = text.rfind("\n", window_floor, end)
+            if newline > start:
+                end = newline + 1
         chunks.append(text[start:end])
         if end >= len(text):
             break
-        start += step
+        start = max(start + 1, end - overlap)
     return chunks
 
 
@@ -420,68 +619,128 @@ def _run_ai_node_chunked(
     prefix: str = "",
     chunk_chars: int,
     overlap: int,
-) -> tuple[TraceStatus, str, str | None, int | None, int | None]:
-    """Map-reduce a {document_text}-templated prompt over chunks.
+    chunk_key: str = "document_text",
+) -> AiStep:
+    """Map-reduce an oversized prompt over chunks of one input slot.
 
     Runs the prompt against each chunk sequentially (parallel doesn't help
     a single local Ollama process), concatenates the per-chunk responses
     with chunk markers so downstream nodes / the user can see which chunk
     produced which extraction.
+
+    Each chunk is one model call, so each gets its own evidence row: the
+    prompt hash, size, outcome and token count. A reader can confirm the
+    document was covered, and that a failed chunk is a gap rather than a
+    finding of nothing.
     """
     template = task.prompt_template if task else ""
-    doc_text = str(inputs.get("document_text") or "")
-    chunks = _split_document_text(doc_text, chunk_chars, overlap)
+    task_id, template_hash = _task_fingerprint(task)
+    source_text = str(inputs.get(chunk_key) or "")
+    chunks = _split_document_text(source_text, chunk_chars, overlap)
 
     chunk_outputs: list[str] = []
+    chunk_evidence: list[dict[str, Any]] = []
     failures: list[str] = []
     used_model: str | None = None
     total_tokens = 0
     total_latency = 0
 
     for idx, chunk in enumerate(chunks, start=1):
-        chunk_inputs = {**inputs, "document_text": chunk}
-        format_inputs = _PermissiveInputs(chunk_inputs)
-        format_inputs.setdefault("document", "the input document")
-        prompt = template.format_map(format_inputs)
+        chunk_inputs = {**inputs, chunk_key: chunk}
+        prompt = _render_prompt(template, chunk_inputs)
         result = ollama_client.generate(
             prompt, system=_AI_SYSTEM_PROMPT, model=model
         )
         marker = f"--- chunk {idx}/{len(chunks)} ---"
+        row: dict[str, Any] = {
+            "chunk": idx,
+            "chunkChars": len(chunk),
+            "promptChars": len(prompt),
+            "promptHash": audit.sha256_text(prompt),
+            "prompt": _record_prompt(prompt, _CHUNK_PROMPT_RECORD_LIMIT),
+        }
         if result.stub or not result.response:
             failures.append(f"chunk {idx} ({result.error or 'no response'})")
-            chunk_outputs.append(f"{marker}\n[chunk skipped]")
+            chunk_outputs.append(f"{marker}\n[chunk skipped — no model output]")
+            row["outcome"] = "failed"
+            row["error"] = result.error or "no response"
+            chunk_evidence.append(row)
             continue
         used_model = result.model or used_model
         total_tokens += result.total_tokens or 0
         total_latency += result.latency_ms or 0
         chunk_outputs.append(f"{marker}\n{result.response.strip()}")
+        row["outcome"] = "ok"
+        row["model"] = result.model
+        row["totalTokens"] = result.total_tokens
+        chunk_evidence.append(row)
 
     aggregate = "\n\n".join(chunk_outputs)
     note = (
         f"[map-reduce: {len(chunks)} chunks × {chunk_chars:,} chars "
-        f"(overlap {overlap}) over {len(doc_text):,} chars]"
+        f"(overlap {overlap}) over {len(source_text):,} chars of "
+        f"{{{chunk_key}}}]"
     )
-    summary = f"{prefix}{note} {aggregate}".strip()
+    # Hash over the ordered chunk prompt hashes: one digest that pins down
+    # the whole dispatched set, since no single prompt represents the step.
+    composite_hash = audit.sha256_text(
+        audit.canonical_json([row["promptHash"] for row in chunk_evidence])
+    )
+    evidence: dict[str, Any] = {
+        "inference": "ollama-map-reduce",
+        "chunkedInput": chunk_key,
+        "chunkChars": chunk_chars,
+        "chunkOverlap": overlap,
+        "documentChars": len(source_text),
+        "chunkCount": len(chunks),
+        "failedChunks": len(failures),
+        "chunks": chunk_evidence,
+    }
 
-    if failures and not aggregate.strip("- chunk /\n[skipped]0123456789 "):
-        # Every chunk failed → degrade to mock so the run isn't poisoned
-        # by an empty extraction silently.
-        status, mock = _mock_summary(node, inputs)
-        return (
-            "warn",
-            f"{prefix}{note} all chunks failed: {'; '.join(failures)} → {mock}",
-            used_model,
-            total_tokens or None,
-            total_latency or None,
+    if failures and len(failures) == len(chunks):
+        # Every chunk failed. The document was not analysed at all, so the
+        # step is a placeholder regardless of how much marker text the
+        # aggregate contains.
+        step = _placeholder_step(
+            node,
+            inputs,
+            reason=(
+                f"All {len(chunks)} chunks of {{{chunk_key}}} failed "
+                f"({'; '.join(failures[:3])}"
+                f"{', …' if len(failures) > 3 else ''}), so the document was "
+                "not analysed."
+            ),
+            task=task,
+        )
+        step.prompt_hash = composite_hash
+        step.system_prompt = _AI_SYSTEM_PROMPT
+        step.evidence = {**evidence, **(step.evidence or {})}
+        step.model = used_model
+        step.total_tokens = total_tokens or None
+        step.latency_ms = total_latency or None
+        return step
+
+    summary = f"{prefix}{note} {aggregate}".strip()
+    if failures:
+        summary = (
+            f"{prefix}{note} [INCOMPLETE: {len(failures)} of {len(chunks)} "
+            f"chunks produced no output — {'; '.join(failures[:3])}"
+            f"{', …' if len(failures) > 3 else ''}] {aggregate}".strip()
         )
 
-    status: TraceStatus = "warn" if failures else "ok"
-    return (
-        status,
-        summary,
-        used_model,
-        total_tokens or None,
-        total_latency or None,
+    return AiStep(
+        status="warn" if failures else "ok",
+        summary=summary,
+        model=used_model,
+        total_tokens=total_tokens or None,
+        latency_ms=total_latency or None,
+        prompt=None,  # per-chunk prompts live in evidence
+        prompt_hash=composite_hash,
+        prompt_chars=sum(int(r["promptChars"]) for r in chunk_evidence),
+        system_prompt=_AI_SYSTEM_PROMPT,
+        task_id=task_id,
+        task_template_hash=template_hash,
+        evidence=evidence,
     )
 
 
@@ -489,14 +748,24 @@ def _decision_from_trace(
     trace: list[TraceEntry],
     types: set[str],
     state: dict[str, Any],
-) -> tuple[str, float]:
+) -> tuple[str, float | None]:
     """Compute the regulatory decision + confidence.
 
-    Deterministic rules win when the Validator ran — that's the audit
-    story. The AI verdict is informational and still appears in the
-    trace, but it doesn't override a rule-based fail. When no Validator
-    ran, fall back to the most recent AI step's headline so generic
-    classifier / generator nodes still produce something sensible.
+    Precedence is by defensibility, not recency:
+
+    1. **Deterministic rules.** If a Validator ran, its pass-rate is the
+       verdict — reproducible and inspectable rule by rule.
+    2. **A measured model confidence.** The AI Confidence Filter's softmax
+       over candidate-token logprobs is a real number with a method behind
+       it, so it can stand in when no rules ran.
+    3. **A model headline, with no confidence.** The last AI step's first
+       line says what the model concluded; nothing here measures how sure
+       it was, so confidence is None rather than a plausible-looking
+       constant.
+
+    Placeholder steps are never a decision source. A step whose summary is
+    canned text has concluded nothing, and promoting it to a verdict is
+    how an outage turns into a regulatory finding.
     """
     validation = state.get("validation_result") or None
     if isinstance(validation, dict) and validation.get("rules"):
@@ -507,16 +776,23 @@ def _decision_from_trace(
             return "Validation passed", score
         return "Validation failed", score
 
+    ai_confidence = state.get("ai_confidence")
+    ai_verdict = state.get("ai_verdict")
+    if isinstance(ai_confidence, (int, float)) and ai_verdict:
+        return str(ai_verdict), float(ai_confidence)
+
     for entry in reversed(trace):
-        if entry.group == "ai" and entry.status != "warn":
+        if entry.group == "ai" and not entry.synthetic and entry.status != "warn":
             cleaned = _strip_adapter_prefix(entry.summary).strip()
             if cleaned:
                 head = cleaned.splitlines()[0].strip()
-                return head[:80] or "Processed", 0.85
+                if head:
+                    return head[:80], None
 
     if "clause_extractor" in types:
-        return "3 clauses extracted", 0.91
-    return "Processed", 0.80
+        count = len(state.get("clauses_list") or [])
+        return f"{count} clause(s) extracted", None
+    return "No decision produced", None
 
 
 def _build_output(
@@ -527,25 +803,42 @@ def _build_output(
 ) -> RunOutput:
     types = {entry.node_type for entry in trace}
 
-    # Rules-derived verdict wins when the Validator ran (deterministic,
-    # auditable). Falls back to the AI classifier's parsed output or the
-    # legacy defaults when no rule evaluation is available.
     decision, confidence = _decision_from_trace(trace, types, state)
 
-    # Cite the actual clause sections the extractor identified. Falls back
-    # to legacy placeholders only when no extraction ran (e.g. a workflow
-    # without a clause_extractor node).
-    extracted_sources = state.get("clause_sources") or []
-    if extracted_sources:
-        sources = list(extracted_sources)
-    elif "document_handler" in types or "pdf_extractor" in types:
-        sources = ["page 12 §4.2", "page 18 §6.1"]
-    else:
-        sources = []
+    # Only cite what a step actually anchored. There is no fallback: an
+    # invented citation ("page 12 §4.2") in a regulatory output is a
+    # fabricated audit trail, and an empty source list is the honest
+    # answer when nothing produced one.
+    sources = list(state.get("clause_sources") or [])
 
-    explanation = " ".join(
-        entry.summary for entry in trace if entry.status != "warn"
-    ) or "Workflow executed without notable findings."
+    # Placeholder steps are excluded: their canned sentences name clause
+    # sections and rule counts nothing computed, and an explanation is
+    # the part of the output a reader is most likely to quote. What was
+    # left out is then stated, so a short explanation can't be mistaken
+    # for a clean run.
+    real = [e for e in trace if e.status != "warn" and not e.synthetic]
+    explanation = " ".join(e.summary for e in real)
+
+    notes: list[str] = []
+    placeholders = [e for e in trace if e.synthetic]
+    if placeholders:
+        notes.append(
+            f"{len(placeholders)} step(s) produced placeholder output and are "
+            "excluded from this explanation: "
+            + ", ".join(f"{e.label} ({e.node_type})" for e in placeholders)
+            + ". This run is not a completed assessment."
+        )
+    flagged = [e for e in trace if e.status == "warn" and not e.synthetic]
+    if flagged:
+        notes.append(
+            f"{len(flagged)} step(s) were flagged and are excluded: "
+            + ", ".join(f"{e.label} ({e.node_type})" for e in flagged)
+            + "."
+        )
+    if notes:
+        explanation = " ".join([explanation, *notes]).strip()
+    elif not explanation:
+        explanation = "Workflow executed without notable findings."
 
     # If any AI step ran with a bound adapter, cite that adapter's version
     # in the audit-relevant decision payload. Otherwise fall back so legacy
@@ -563,6 +856,18 @@ def _build_output(
         adapterVersion=adapter_version,
         workflowVersion=workflow.version,
         timestamp=timestamp,
+    )
+
+
+def snapshot_workflow(workflow: Workflow) -> WorkflowSnapshot:
+    """Freeze a workflow into the form stored on a run."""
+    return WorkflowSnapshot(
+        name=workflow.name,
+        version=workflow.version,
+        description=workflow.description,
+        nodes=list(workflow.nodes),
+        edges=list(workflow.edges),
+        graphHash=audit.workflow_graph_hash(workflow),
     )
 
 
@@ -678,6 +983,10 @@ def execute_workflow(
                     ),
                     startedAt=cursor,
                     finishedAt=cursor,
+                    evidence={
+                        "pendingNodeIds": [n.id for n in ordered[index + 1 :]],
+                        "stepsReviewed": index,
+                    },
                 )
             )
             return ExecutionResult(
@@ -695,6 +1004,10 @@ def execute_workflow(
             )
 
         node_started = cursor
+        # Structured provenance for this step, filled in by whichever
+        # branch handles the node type. Reset each iteration so one node's
+        # evidence can never be attributed to another.
+        node_evidence: dict[str, Any] | None = None
         adapter = adapters.get(node.adapter_id) if node.adapter_id else None
         adapter_id = adapter.id if adapter else None
         adapter_version = adapter.version if adapter else None
@@ -706,9 +1019,16 @@ def execute_workflow(
         # source filename.
         if node.type == "document_handler":
             doc_path, docs, doc_error = _load_documents(node, state)
+            doc_evidence: dict[str, Any] | None = None
             if doc_error is None and docs:
                 state["documents"] = [
-                    {"filename": d.filename, "text": d.text} for d in docs
+                    {
+                        "filename": d.filename,
+                        "text": d.text,
+                        "sha256": d.sha256,
+                        "textSha256": d.text_sha256,
+                    }
+                    for d in docs
                 ]
                 state["document_text"] = _concat_documents(docs)
                 state["document_path"] = doc_path
@@ -722,8 +1042,17 @@ def execute_workflow(
                     f"Loaded {len(docs)} document{'' if len(docs) == 1 else 's'} "
                     f"from {doc_path}: {names} ({total_chars:,} chars total).",
                 )
+                # The digests are the anchor for everything downstream: a
+                # citation to "page 12 §4.2" only means something if the
+                # record also pins down which bytes page 12 came from.
+                doc_evidence = {
+                    "path": doc_path,
+                    "documents": [d.as_evidence() for d in docs],
+                    "totalTextChars": total_chars,
+                }
             else:
                 status, summary = "warn", f"Document load failed: {doc_error}"
+                doc_evidence = {"path": doc_path, "error": doc_error}
             step_ms = _NODE_STEP_MS
             cursor = cursor + timedelta(milliseconds=step_ms)
             trace.append(
@@ -741,6 +1070,7 @@ def execute_workflow(
                     latencyMs=None,
                     adapterId=adapter_id,
                     adapterVersion=adapter_version,
+                    evidence=doc_evidence,
                 )
             )
             continue
@@ -762,20 +1092,43 @@ def execute_workflow(
                 pairs = [("", state.get("document_text", ""))]
             clauses: list[clause_extractor.Clause] = []
             for source_file, text in pairs:
+                # with_source keeps everything the extractor worked out —
+                # page, part, scheme, tags — instead of rebuilding the
+                # clause from four of its fields and dropping the rest.
                 for c in clause_extractor.extract_clauses(text):
-                    clauses.append(
-                        clause_extractor.Clause(
-                            section=c.section,
-                            title=c.title,
-                            type=c.type,
-                            text=c.text,
-                            source_file=source_file or None,
-                        )
-                    )
+                    clauses.append(c.with_source(source_file))
             state["clauses_list"] = [c.as_dict() for c in clauses]
             state["clauses"] = clause_extractor.render_for_prompt(clauses)
             state["clause_sources"] = [c.source_anchor() for c in clauses]
             status, summary = "ok", clause_extractor.summary_line(clauses)
+            # Every anchor the decision may later cite, with the document
+            # it came from — so a source in the output can be traced back
+            # to the step and the file that produced it.
+            node_evidence = {
+                "method": "deterministic-headings-and-keyword",
+                "scheme": (
+                    clauses[0].scheme if clauses else "none recognised"
+                ),
+                "documentsScanned": [
+                    {"filename": name or "(inline text)", "chars": len(text)}
+                    for name, text in pairs
+                ],
+                "clauses": [
+                    {
+                        "anchor": c.source_anchor(),
+                        "section": c.section,
+                        "type": c.type,
+                        "tags": list(c.tags),
+                        "title": c.title,
+                        "sourceFile": c.source_file,
+                        "page": c.page,
+                        "part": c.part,
+                        "scheme": c.scheme,
+                        "textChars": len(c.text),
+                    }
+                    for c in clauses
+                ],
+            }
             step_ms = _NODE_STEP_MS
             cursor = cursor + timedelta(milliseconds=step_ms)
             trace.append(
@@ -793,6 +1146,7 @@ def execute_workflow(
                     latencyMs=None,
                     adapterId=adapter_id,
                     adapterVersion=adapter_version,
+                    evidence=node_evidence,
                 )
             )
             continue
@@ -819,6 +1173,12 @@ def execute_workflow(
                 status, summary = "warn", "No rules configured on this Validator."
             else:
                 summary = rule_engine.summary_line(results)
+            # Rule-by-rule outcomes, not just the pass count: when the
+            # rules decide the verdict, each one has to be inspectable.
+            node_evidence = {
+                "rulesEvaluated": [r.as_dict() for r in results],
+                "score": validation_score,
+            }
             step_ms = _NODE_STEP_MS
             cursor = cursor + timedelta(milliseconds=step_ms)
             trace.append(
@@ -836,6 +1196,7 @@ def execute_workflow(
                     latencyMs=None,
                     adapterId=adapter_id,
                     adapterVersion=adapter_version,
+                    evidence=node_evidence,
                 )
             )
             continue
@@ -855,6 +1216,12 @@ def execute_workflow(
                 f"{'≥' if passed else '<'} threshold {threshold:.2f} "
                 f"→ {'passed' if passed else 'flagged'}."
             )
+            node_evidence = {
+                "threshold": threshold,
+                "observedScore": confidence,
+                "passed": passed,
+                "source": "upstream validator pass-rate",
+            }
             step_ms = _NODE_STEP_MS
             cursor = cursor + timedelta(milliseconds=step_ms)
             trace.append(
@@ -872,6 +1239,7 @@ def execute_workflow(
                     latencyMs=None,
                     adapterId=adapter_id,
                     adapterVersion=adapter_version,
+                    evidence=node_evidence,
                 )
             )
             continue
@@ -896,18 +1264,25 @@ def execute_workflow(
                 if use_ollama and fallback_model
                 else None
             )
+            node_evidence = {
+                "threshold": threshold,
+                "candidates": candidates,
+                "method": "softmax over candidate-token logprobs",
+            }
             if not context.strip():
                 state["ai_confidence"] = None
                 status, summary = (
                     "warn",
                     "AI confidence probe skipped: no upstream clauses or document text.",
                 )
+                node_evidence["outcome"] = "skipped: no upstream context"
             elif probe_model is None:
                 state["ai_confidence"] = None
                 status, summary = (
                     "warn",
                     "AI confidence probe skipped: Ollama unreachable.",
                 )
+                node_evidence["outcome"] = "skipped: no model runtime"
             else:
                 probe_prompt = (
                     "You are a regulatory analyst. Read the clauses below and "
@@ -920,6 +1295,9 @@ def execute_workflow(
                 result = ollama_client.score_verdict(
                     probe_prompt, candidates, model=probe_model
                 )
+                node_evidence["promptHash"] = audit.sha256_text(probe_prompt)
+                node_evidence["prompt"] = _record_prompt(probe_prompt)
+                node_evidence["model"] = probe_model
                 if result is None or result.error:
                     err = result.error if result else "no_result"
                     state["ai_confidence"] = None
@@ -928,6 +1306,7 @@ def execute_workflow(
                         f"AI confidence probe failed ({err}). "
                         "This Ollama build may not expose logprobs.",
                     )
+                    node_evidence["outcome"] = f"failed: {err}"
                 else:
                     state["ai_confidence"] = result.confidence
                     state["ai_verdict"] = result.verdict
@@ -944,6 +1323,10 @@ def execute_workflow(
                         f"{'≥' if passed else '<'} threshold {threshold:.2f} "
                         f"→ {'confident' if passed else 'uncertain'}."
                     )
+                    node_evidence["outcome"] = "measured"
+                    node_evidence["verdict"] = result.verdict
+                    node_evidence["confidence"] = result.confidence
+                    node_evidence["probabilities"] = result.probs
             step_ms = _NODE_STEP_MS
             cursor = cursor + timedelta(milliseconds=step_ms)
             trace.append(
@@ -961,6 +1344,7 @@ def execute_workflow(
                     latencyMs=None,
                     adapterId=adapter_id,
                     adapterVersion=adapter_version,
+                    evidence=node_evidence,
                 )
             )
             continue
@@ -991,6 +1375,18 @@ def execute_workflow(
                     adapterId=adapter_id,
                     adapterVersion=adapter_version,
                     artifact=artifact,
+                    # Digest the rendered payload so a downloaded file can
+                    # be matched back to the run that produced it.
+                    evidence=(
+                        {
+                            "artifactSha256": audit.sha256_text(artifact.content),
+                            "format": artifact.format,
+                            "byteSize": artifact.byte_size,
+                            "savedPath": artifact.saved_path,
+                        }
+                        if artifact is not None
+                        else None
+                    ),
                 )
             )
             continue
@@ -1009,42 +1405,66 @@ def execute_workflow(
             # Trained LoRA bound — route through HF inference. Bypasses the
             # Ollama installed-models check entirely; the adapter knows its
             # own base model.
-            status, summary, model, tokens, latency_ms = _run_hf_node(
-                node, state, adapter, task
-            )
-            step_ms = latency_ms if latency_ms is not None else _NODE_STEP_MS
+            step = _run_hf_node(node, state, adapter, task)
         elif use_ollama and node.group == "ai":
             base_model, status_override, prefix = _resolve_ai_model(
                 node, adapter, fallback_model, installed_names
             )
-            status, summary, model, tokens, latency_ms = _run_ai_node(
-                node, state, base_model, task, prefix=prefix
-            )
+            step = _run_ai_node(node, state, base_model, task, prefix=prefix)
             if status_override is not None:
-                status = status_override
-            step_ms = latency_ms if latency_ms is not None else _NODE_STEP_MS
+                step.status = status_override
+        elif node.group == "ai":
+            # An AI node with no runtime behind it. The node claims to have
+            # reasoned and nothing did, so this is a placeholder, not a
+            # result — see _placeholder_step.
+            step = _placeholder_step(
+                node,
+                state,
+                reason=(
+                    "No model runtime was available (Ollama unreachable and "
+                    "no local LoRA weights bound), so nothing was analysed."
+                ),
+                task=task,
+            )
         else:
-            status, summary = _mock_summary(node, state)
-            if node.adapter_id and adapter is None:
-                # Binding points at a deleted adapter — surface it.
-                status = "warn"
-                summary = (
-                    f"[binding broken: adapter {node.adapter_id!r} not in registry] "
-                    + summary
-                )
-            model, tokens, latency_ms = None, None, None
-            step_ms = _NODE_STEP_MS
+            # A node type with no implementation (router, decision_output,
+            # report_generator…). Marked synthetic but left at `ok`: an
+            # unbuilt step is a gap in the product, not a finding that
+            # warrants review.
+            step = _placeholder_step(
+                node,
+                state,
+                reason=f"Node type {node.type!r} has no implementation yet.",
+                status="ok",
+                task=task,
+            )
 
-        # Stash the AI response (or mock summary) into state under a
-        # well-known slot so downstream nodes can consume it. The summary
-        # carries the [adapter ...] prefix; strip it so prompt templates
-        # render with just the model output.
+        if node.adapter_id and adapter is None:
+            # Binding points at a deleted adapter. The run cannot say which
+            # weights produced this step, which is an audit failure on its
+            # own terms.
+            step.status = "warn"
+            step.summary = (
+                f"[binding broken: adapter {node.adapter_id!r} not in registry] "
+                + step.summary
+            )
+            step.evidence = {
+                **(step.evidence or {}),
+                "brokenAdapterBinding": node.adapter_id,
+            }
+
+        step_ms = step.latency_ms if step.latency_ms is not None else _NODE_STEP_MS
+
+        # Stash the step's output into state under a well-known slot so
+        # downstream nodes can consume it. The summary carries the
+        # [adapter ...] prefix; strip it so prompt templates render with
+        # just the model output.
         if node.type in _AI_GENERIC_TYPES:
             slot = _resolve_ai_output_slot(node)
         else:
             slot = _OUTPUT_SLOTS.get(node.type)
         if slot:
-            state[slot] = _strip_adapter_prefix(summary)
+            state[slot] = _strip_adapter_prefix(step.summary)
 
         cursor = cursor + timedelta(milliseconds=step_ms)
         trace.append(
@@ -1053,15 +1473,23 @@ def execute_workflow(
                 nodeType=node.type,
                 label=node.label,
                 group=node.group,
-                status=status,
-                summary=summary,
+                status=step.status,
+                summary=step.summary,
                 startedAt=node_started,
                 finishedAt=cursor,
-                model=model,
-                totalTokens=tokens,
-                latencyMs=latency_ms,
+                model=step.model,
+                totalTokens=step.total_tokens,
+                latencyMs=step.latency_ms,
                 adapterId=adapter_id,
                 adapterVersion=adapter_version,
+                prompt=step.prompt,
+                promptHash=step.prompt_hash,
+                promptChars=step.prompt_chars,
+                systemPrompt=step.system_prompt,
+                taskId=step.task_id,
+                taskTemplateHash=step.task_template_hash,
+                synthetic=step.synthetic,
+                evidence=step.evidence,
             )
         )
 
@@ -1105,6 +1533,14 @@ def _record_review_decision(
                         f"{review.reviewed_at.isoformat()}.{note}"
                     ),
                     "finished_at": review.reviewed_at,
+                    "synthetic": False,
+                    "evidence": {
+                        **(entry.evidence or {}),
+                        "reviewer": review.reviewer,
+                        "decision": review.decision,
+                        "reviewedAt": review.reviewed_at.isoformat(),
+                        "note": review.note,
+                    },
                 }
             )
         )
@@ -1131,7 +1567,9 @@ def finalize_rejection(
     output = output.model_copy(
         update={
             "decision": "rejected",
-            "confidence": 0.0,
+            # Not 0.0: a reviewer rejecting a run says nothing about how
+            # confident any step was, and a zero reads as a measurement.
+            "confidence": None,
             "explanation": (
                 f"Rejected at human review ('{resume.pending.node_label}') by "
                 f"{resume.review.reviewer}.{note}"

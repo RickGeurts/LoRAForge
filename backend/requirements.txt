@@ -26,3 +26,8 @@ datasets==4.8.5
 sentencepiece==0.2.1
 # Generator-task evaluation (real_finetune.py: _generator_rouge_metrics).
 rouge-score==0.1.2
+
+# Test suite (backend/tests). The audit-record tests are the executable
+# specification for the auditability guarantees — run them before
+# changing the executor or the run model.
+pytest==8.3.4

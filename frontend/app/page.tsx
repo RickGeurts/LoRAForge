@@ -132,7 +132,7 @@ export default async function DashboardPage() {
                       <p className="font-mono text-xs text-zinc-500">{r.id}</p>
                       <p className="mt-0.5 text-sm text-zinc-900 dark:text-zinc-50 truncate">
                         {r.output?.decision ?? <span className="text-zinc-500">no output yet</span>}
-                        {r.output ? (
+                        {r.output && r.output.confidence !== null ? (
                           <span className="ml-2 text-zinc-500">
                             ({Math.round(r.output.confidence * 100)}%)
                           </span>

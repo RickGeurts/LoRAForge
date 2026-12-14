@@ -15,7 +15,8 @@ from app.models.dataset import Dataset, DatasetTable
 from app.models.run import Run, RunTable
 from app.models.task import Task, TaskTable
 from app.models.workflow import Workflow, WorkflowTable
-from app.services.executor import execute_workflow
+from app.services import audit
+from app.services.executor import execute_workflow, snapshot_workflow
 from app.services.mrel_clauses_dataset import build_mrel_clause_rows
 from app.services.templates import mrel_eligibility
 
@@ -412,19 +413,24 @@ def _seed_runs(workflows: list[Workflow]) -> list[RunTable]:
     result = execute_workflow(
         template, inputs, started_at=_SEED_TS, use_ollama=False
     )
-    row = RunTable.from_api(
-        Run(
-            id="run_001",
-            workflowId=template.id,
-            workflowVersion=template.version,
-            status=result.status,  # type: ignore[arg-type]
-            inputs=inputs,
-            output=result.output,
-            trace=result.trace,
-            startedAt=_SEED_TS,
-            finishedAt=result.finished_at,
-        )
+    run = Run(
+        id="run_001",
+        workflowId=template.id,
+        workflowVersion=template.version,
+        status=result.status,  # type: ignore[arg-type]
+        inputs=inputs,
+        output=result.output,
+        trace=result.trace,
+        startedAt=_SEED_TS,
+        # A parked run hasn't finished — same rule the runs router applies.
+        finishedAt=None if result.pending else result.finished_at,
+        workflowSnapshot=snapshot_workflow(template),
     )
+    # Seeded runs carry a real integrity hash too: a demo record that
+    # reports "cannot be verified" teaches the wrong thing about what the
+    # audit trail is for.
+    run.record_hash = audit.record_hash(run)
+    row = RunTable.from_api(run)
     if result.pending is not None:
         row.resume_state = result.pending.to_json()
     return [row]

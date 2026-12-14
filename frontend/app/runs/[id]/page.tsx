@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/page-header";
 import { ReviewPanel } from "@/components/review-panel";
 import {
   api,
+  type AuditPackage,
   type ReviewRecord,
   type TraceArtifact,
   type TraceEntry,
@@ -49,6 +50,126 @@ function ArtifactPreview({
         {preview}
         {truncated ? `\n\n… (${artifact.content.length - PREVIEW_CHAR_LIMIT} more chars — download for full content)` : ""}
       </pre>
+    </div>
+  );
+}
+
+function IntegrityPanel({ audit }: { audit: AuditPackage }) {
+  const { integrity, reliability, workflow } = audit;
+  const verified = integrity.verified;
+  const tone =
+    verified === false
+      ? "border-red-300 dark:border-red-900/60 bg-red-50 dark:bg-red-950/20"
+      : verified === null
+        ? "border-zinc-300 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/40"
+        : "border-emerald-300 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/20";
+  const label =
+    verified === false
+      ? "Record altered"
+      : verified === null
+        ? "Not verifiable"
+        : "Record verified";
+
+  return (
+    <div className={`rounded-lg border p-5 ${tone}`}>
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="font-medium text-zinc-900 dark:text-zinc-50">
+          {label}
+        </h2>
+        <span className="text-[11px] uppercase tracking-wide text-zinc-500">
+          {integrity.algorithm}
+        </span>
+      </div>
+      <p className="mt-2 text-sm text-zinc-700 dark:text-zinc-300">
+        {integrity.note}
+      </p>
+
+      {/* Reliability is a separate question from integrity: a record can be
+          provably unaltered and still be worthless because no model ran. */}
+      {reliability.assessmentGrade ? (
+        <p className="mt-3 text-sm text-zinc-700 dark:text-zinc-300">
+          Every step was executed by the component it names
+          {" · "}
+          <span className="tabular-nums">
+            {reliability.modelBackedSteps} model-backed step
+            {reliability.modelBackedSteps === 1 ? "" : "s"}
+          </span>
+          .
+        </p>
+      ) : (
+        <div className="mt-3 rounded-md border border-amber-300 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2">
+          <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+            Not a completed assessment — do not rely on this as a regulatory
+            conclusion.
+          </p>
+          <ul className="mt-1 list-disc pl-5 text-sm text-amber-800 dark:text-amber-300">
+            {reliability.caveats.map((caveat) => (
+              <li key={caveat}>{caveat}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <p className="mt-3 text-sm text-zinc-600 dark:text-zinc-400">
+        {workflow.drift.note}
+      </p>
+      <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-[11px] font-mono text-zinc-500">
+        <div className="col-span-2 sm:col-span-1">
+          <dt className="uppercase tracking-wide">Record hash</dt>
+          <dd className="truncate" title={integrity.computedHash}>
+            {integrity.computedHash.slice(0, 24)}…
+          </dd>
+        </div>
+        {workflow.snapshot ? (
+          <div className="col-span-2 sm:col-span-1">
+            <dt className="uppercase tracking-wide">Graph hash</dt>
+            <dd className="truncate" title={workflow.snapshot.graphHash}>
+              {workflow.snapshot.graphHash.slice(0, 24)}…
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+    </div>
+  );
+}
+
+function StepEvidence({ entry }: { entry: TraceEntry }) {
+  const hasPrompt = Boolean(entry.prompt);
+  const hasEvidence = Boolean(
+    entry.evidence && Object.keys(entry.evidence).length > 0,
+  );
+  if (!hasPrompt && !hasEvidence) return null;
+
+  return (
+    <div className="mt-2 space-y-1">
+      {hasPrompt ? (
+        <details className="group rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900">
+          <summary className="cursor-pointer px-3 py-1.5 text-[11px] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-50">
+            Prompt as sent
+            {entry.promptChars ? ` · ${entry.promptChars.toLocaleString()} chars` : ""}
+            {entry.promptHash ? ` · sha256 ${entry.promptHash.slice(0, 12)}` : ""}
+          </summary>
+          {entry.systemPrompt ? (
+            <pre className="px-3 pt-2 text-[11px] font-mono text-zinc-500 whitespace-pre-wrap">
+              [system] {entry.systemPrompt}
+            </pre>
+          ) : null}
+          <pre className="px-3 py-2 text-[11px] font-mono text-zinc-800 dark:text-zinc-200 overflow-x-auto max-h-72 whitespace-pre-wrap">
+            {entry.prompt}
+          </pre>
+        </details>
+      ) : null}
+      {hasEvidence ? (
+        <details className="group rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900">
+          <summary className="cursor-pointer px-3 py-1.5 text-[11px] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-50">
+            Evidence
+            {entry.taskId ? ` · task ${entry.taskId}` : ""}
+          </summary>
+          <pre className="px-3 py-2 text-[11px] font-mono text-zinc-800 dark:text-zinc-200 overflow-x-auto max-h-72 whitespace-pre-wrap">
+            {JSON.stringify(entry.evidence, null, 2)}
+          </pre>
+        </details>
+      ) : null}
     </div>
   );
 }
@@ -156,6 +277,17 @@ export default async function RunDetailPage({
     throw e;
   }
 
+  // The integrity verdict comes from recomputing the stored hash, which
+  // the backend does on export. A failure to load it must not take the
+  // run page down — but it must not read as "verified" either, so the
+  // panel is simply absent and the export links still work.
+  let auditPackage: AuditPackage | null = null;
+  try {
+    auditPackage = await api.auditRecord(id);
+  } catch {
+    auditPackage = null;
+  }
+
   const tone = STATUS_TONE[run.status] ?? STATUS_TONE.queued;
 
   // Only used to tell the reviewer how much their approval unblocks. A
@@ -190,6 +322,18 @@ export default async function RunDetailPage({
           <span className={`text-xs px-2 py-0.5 rounded-full ${tone}`}>
             {run.status}
           </span>
+          <a
+            href={api.auditUrl(run.id, "md")}
+            className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-50"
+          >
+            Audit record (.md)
+          </a>
+          <a
+            href={api.auditUrl(run.id, "json")}
+            className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-50"
+          >
+            .json
+          </a>
           <Link
             href={`/workflows/${run.workflowId}`}
             className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-50"
@@ -207,6 +351,7 @@ export default async function RunDetailPage({
           />
         ) : null}
         {run.review ? <ReviewSummary review={run.review} /> : null}
+        {auditPackage ? <IntegrityPanel audit={auditPackage} /> : null}
 
         <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5">
           <h2 className="font-medium text-zinc-900 dark:text-zinc-50">Decision</h2>
@@ -215,7 +360,9 @@ export default async function RunDetailPage({
               <p className="mt-2 text-lg text-zinc-900 dark:text-zinc-50">
                 {run.output.decision}{" "}
                 <span className="text-zinc-500 text-base">
-                  ({Math.round(run.output.confidence * 100)}% confidence)
+                  {run.output.confidence === null
+                    ? "(confidence not measured)"
+                    : `(${Math.round(run.output.confidence * 100)}% confidence)`}
                 </span>
               </p>
               <p className="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
@@ -245,7 +392,7 @@ export default async function RunDetailPage({
                   <dd className="text-zinc-700 dark:text-zinc-300">
                     {run.output.sources.length > 0
                       ? run.output.sources.join(", ")
-                      : "—"}
+                      : "None — no step produced a citable source anchor."}
                   </dd>
                 </div>
                 <div className="col-span-2">
@@ -303,6 +450,14 @@ export default async function RunDetailPage({
                         <span className="text-zinc-500 font-mono text-xs">
                           {entry.nodeType}
                         </span>
+                        {entry.synthetic ? (
+                          <span
+                            className="ml-2 align-middle text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200"
+                            title="This step's output is placeholder text, not output from the component the node names."
+                          >
+                            placeholder
+                          </span>
+                        ) : null}
                       </p>
                       <span className="text-xs text-zinc-500 shrink-0 tabular-nums">
                         {entry.latencyMs ?? durationMs(entry)} ms
@@ -333,6 +488,7 @@ export default async function RunDetailPage({
                         </>
                       ) : null}
                     </p>
+                    <StepEvidence entry={entry} />
                     {entry.artifact ? (
                       <ArtifactPreview
                         runId={run.id}

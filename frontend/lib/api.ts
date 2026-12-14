@@ -118,6 +118,31 @@ export type TraceEntry = {
   adapterId: string | null;
   adapterVersion: string | null;
   artifact?: TraceArtifact | null;
+  // --- Evidence: what this step was asked, and whether it really ran ---
+  // The exact prompt sent to the model. Null for non-AI steps, and for a
+  // map-reduce step whose per-chunk prompts live in `evidence` instead.
+  prompt?: string | null;
+  promptHash?: string | null;
+  promptChars?: number | null;
+  systemPrompt?: string | null;
+  taskId?: string | null;
+  taskTemplateHash?: string | null;
+  // True when `summary` is placeholder text rather than output from the
+  // component the node names. Must be surfaced wherever the summary is:
+  // an unmarked placeholder reads as a regulatory finding.
+  synthetic?: boolean;
+  // Node-type-specific provenance — document digests, per-rule results,
+  // clause anchors, chunk coverage.
+  evidence?: Record<string, unknown> | null;
+};
+
+export type WorkflowSnapshot = {
+  name: string;
+  version: string;
+  description: string | null;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  graphHash: string;
 };
 
 export type Run = {
@@ -128,7 +153,9 @@ export type Run = {
   inputs: Record<string, unknown>;
   output: {
     decision: string;
-    confidence: number;
+    // Null when nothing measured one. Never substitute a default: a
+    // number here reads as a measurement.
+    confidence: number | null;
     explanation: string;
     sources: string[];
     adapterVersion: string;
@@ -141,6 +168,76 @@ export type Run = {
   review: ReviewRecord | null;
   // Only set while status is "awaiting_review".
   awaitingNodeId: string | null;
+  // The graph as executed, frozen at run time. Null only for runs
+  // recorded before snapshots existed.
+  workflowSnapshot: WorkflowSnapshot | null;
+  // sha256 over the run's immutable content, written when it was stored.
+  recordHash: string | null;
+};
+
+// ---------------------------------------------------------------------
+// Audit record (GET /runs/{id}/audit)
+// ---------------------------------------------------------------------
+
+export type AuditIntegrity = {
+  algorithm: string;
+  computedHash: string;
+  storedHash: string | null;
+  // true = unaltered, false = altered after the fact, null = recorded
+  // before hashing existed and so cannot be checked either way.
+  verified: boolean | null;
+  note: string;
+};
+
+export type AuditReliability = {
+  modelBackedSteps: number;
+  syntheticSteps: number;
+  syntheticNodeIds: string[];
+  // False when some step did not do what its node type claims, so the
+  // record cannot be relied on as a regulatory conclusion.
+  assessmentGrade: boolean;
+  caveats: string[];
+};
+
+export type AuditDrift = {
+  comparable: boolean;
+  executedGraphHash?: string;
+  currentGraphHash?: string;
+  unchanged?: boolean;
+  note: string;
+};
+
+export type AuditPackage = {
+  auditSchemaVersion: string;
+  exportedAt: string;
+  run: {
+    id: string;
+    status: RunStatus;
+    startedAt: string;
+    finishedAt: string | null;
+    inputs: Record<string, unknown>;
+  };
+  integrity: AuditIntegrity;
+  reliability: AuditReliability;
+  workflow: {
+    id: string;
+    versionAtRun: string;
+    snapshot: WorkflowSnapshot | null;
+    drift: AuditDrift;
+  };
+  adapters: {
+    adapterId: string;
+    versionAtRun: string | null;
+    stillInRegistry: boolean;
+    currentVersion: string | null;
+    baseModel: string | null;
+    taskType: string | null;
+    status: string | null;
+    trainingDataSummary: string | null;
+  }[];
+  decision: Run["output"];
+  review: ReviewRecord | null;
+  trace: TraceEntry[];
 };
 
 export type RunCreate = {
@@ -346,6 +443,10 @@ export const api = {
     request<Run>(`/runs/${id}/review`, json(payload)),
   artifactUrl: (runId: string, nodeId: string) =>
     `${API_BASE_URL}/runs/${runId}/artifacts/${nodeId}`,
+  auditRecord: (runId: string) =>
+    request<AuditPackage>(`/runs/${runId}/audit`),
+  auditUrl: (runId: string, format: "json" | "md") =>
+    `${API_BASE_URL}/runs/${runId}/audit?format=${format}&download=true`,
 
   datasets: () => request<Dataset[]>("/datasets"),
   dataset: (id: string) => request<Dataset>(`/datasets/${id}`),

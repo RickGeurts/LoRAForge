@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime, timezone
 
@@ -16,12 +17,14 @@ from app.models.run import (
 )
 from app.models.task import TaskTable
 from app.models.workflow import WorkflowTable
+from app.services import audit
 from app.services.executor import (
     ExecutionResult,
     PendingReview,
     ResumeState,
     execute_workflow,
     finalize_rejection,
+    snapshot_workflow,
 )
 
 router = APIRouter(prefix="/runs", tags=["runs"])
@@ -89,7 +92,12 @@ def create_run(
         # A parked run hasn't finished; leaving this null keeps "finished"
         # meaning finished in the audit record.
         finishedAt=None if result.pending else result.finished_at,
+        # Freeze the graph that ran. The workflow row stays editable, so
+        # without this the record would cite a version label that may no
+        # longer describe anything.
+        workflowSnapshot=snapshot_workflow(workflow),
     )
+    run.record_hash = audit.record_hash(run)
     row = RunTable.from_api(run)
     if result.pending is not None:
         row.resume_state = result.pending.to_json()
@@ -183,6 +191,11 @@ def review_run(
         result.pending.to_json() if result.pending is not None else None
     )
     row.finished_at = None if result.pending else result.finished_at
+    # The record just changed — the review decision and any resumed steps
+    # are now part of it — so the integrity hash is recomputed over the
+    # new contents. The old hash covered the parked record and would
+    # otherwise read as a tamper.
+    row.record_hash = audit.record_hash(row.to_api())
     session.add(row)
     session.commit()
     session.refresh(row)
@@ -229,3 +242,57 @@ def download_artifact(
     raise HTTPException(
         status_code=404, detail="Artifact not found for that node in this run"
     )
+
+
+@router.get("/{run_id}/audit")
+def export_audit_record(
+    run_id: str,
+    format: str = "json",
+    download: bool = False,
+    session: Session = Depends(get_session),
+) -> Response:
+    """Export the run's complete audit record.
+
+    Self-contained by design: the graph as executed, every step with the
+    prompt that drove it, the adapters cited, the human sign-off, and an
+    integrity verdict from recomputing the stored hash. An analyst should
+    be able to hand this file to a reviewer who has no access to the
+    application and have them follow the decision end to end.
+
+    `format=md` renders the same package as a case-file note.
+    """
+    row = session.get(RunTable, run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    run = row.to_api()
+
+    workflow_row = session.get(WorkflowTable, run.workflow_id)
+    current_workflow = workflow_row.to_api() if workflow_row else None
+    adapters = {
+        r.id: r.to_api() for r in session.exec(select(AdapterTable)).all()
+    }
+
+    package = audit.build_package(
+        run, current_workflow=current_workflow, adapters=adapters
+    )
+
+    if format == "md":
+        body = audit.render_markdown(package)
+        media_type = "text/markdown; charset=utf-8"
+        filename = f"audit-{run_id}.md"
+    elif format == "json":
+        body = json.dumps(package, indent=2, ensure_ascii=False)
+        media_type = "application/json"
+        filename = f"audit-{run_id}.json"
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported format {format!r}. Use 'json' or 'md'.",
+        )
+
+    headers = (
+        {"Content-Disposition": f'attachment; filename="{filename}"'}
+        if download
+        else {}
+    )
+    return Response(content=body, media_type=media_type, headers=headers)

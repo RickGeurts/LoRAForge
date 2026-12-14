@@ -6,6 +6,8 @@ from pydantic import Field as PydanticField
 from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
 
+from app.models.workflow import WorkflowEdge, WorkflowNode
+
 RunStatus = Literal[
     "queued",
     "running",
@@ -68,6 +70,34 @@ class TraceEntry(BaseModel):
     # other node type. Carries the rendered content + metadata used by
     # the run-detail page (preview + download) and /runs artifact route.
     artifact: TraceArtifact | None = None
+    # --- Evidence. What was this step actually asked, and did the thing
+    # it claims to have done actually happen? ---
+    # The exact prompt sent to the model, verbatim. An AI decision whose
+    # prompt isn't on the record can't be audited at all: you cannot tell
+    # whether the model was asked a leading question. Long prompts are
+    # truncated for storage, but prompt_hash always covers the full text
+    # so truncation can't hide a substitution.
+    prompt: str | None = None
+    prompt_hash: str | None = PydanticField(default=None, alias="promptHash")
+    prompt_chars: int | None = PydanticField(default=None, alias="promptChars")
+    system_prompt: str | None = PydanticField(default=None, alias="systemPrompt")
+    # Which Task drove the prompt, and a fingerprint of the template text
+    # as it stood at run time. Templates are editable, so the id alone
+    # doesn't pin down what ran.
+    task_id: str | None = PydanticField(default=None, alias="taskId")
+    task_template_hash: str | None = PydanticField(
+        default=None, alias="taskTemplateHash"
+    )
+    # True when `summary` is placeholder text rather than output from the
+    # component this node names — a canned string stood in because Ollama
+    # was unreachable, or the node type has no implementation. Fabricated
+    # findings must never read as real ones.
+    synthetic: bool = False
+    # Structured, node-type-specific provenance: document hashes for a
+    # loader, per-rule results for a validator, clause anchors for an
+    # extractor. Free-form by design — each node records what a reader
+    # would need in order to check its claim.
+    evidence: dict[str, Any] | None = None
 
     model_config = {"populate_by_name": True}
 
@@ -101,9 +131,37 @@ class ReviewDecision(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class WorkflowSnapshot(BaseModel):
+    """The workflow exactly as it executed, frozen into the run.
+
+    The live workflow row is mutable: nodes get added, prompts retuned,
+    bindings repointed, all without the version string necessarily
+    moving. A run that cites only `workflowVersion` therefore cites a
+    label that may no longer describe anything. Copying the graph into
+    the run makes the record self-contained — the decision can be read
+    back, and re-executed, long after the workflow moved on.
+    """
+
+    name: str
+    version: str
+    description: str | None = None
+    nodes: list[WorkflowNode] = PydanticField(default_factory=list)
+    edges: list[WorkflowEdge] = PydanticField(default_factory=list)
+    # sha256 over the executable content (positions excluded) — lets the
+    # UI and the audit export answer "has this workflow changed since?"
+    # without diffing graphs.
+    graph_hash: str = PydanticField(alias="graphHash")
+
+    model_config = {"populate_by_name": True}
+
+
 class RunOutput(BaseModel):
     decision: str
-    confidence: float
+    # None when no step produced a defensible confidence. This used to
+    # fall back to invented constants (0.91, 0.85, 0.80); a made-up number
+    # in a regulatory output is worse than an absent one, because it reads
+    # as a measurement.
+    confidence: float | None
     explanation: str
     sources: list[str] = PydanticField(default_factory=list)
     adapter_version: str = PydanticField(alias="adapterVersion")
@@ -131,6 +189,16 @@ class Run(BaseModel):
     awaiting_node_id: str | None = PydanticField(
         default=None, alias="awaitingNodeId"
     )
+    # The graph as executed. None only for runs recorded before snapshots
+    # existed; such a record cannot be reconstructed and the audit export
+    # says so rather than silently substituting the current workflow.
+    workflow_snapshot: WorkflowSnapshot | None = PydanticField(
+        default=None, alias="workflowSnapshot"
+    )
+    # sha256 over the run's immutable content, written when the run is
+    # stored. Recomputed on export; a mismatch means the record was
+    # altered after the fact. See services/audit.py.
+    record_hash: str | None = PydanticField(default=None, alias="recordHash")
 
     model_config = {"populate_by_name": True}
 
@@ -157,6 +225,8 @@ class RunTable(SQLModel, table=True):
     started_at: datetime
     finished_at: datetime | None = None
     review: dict | None = Field(default=None, sa_column=Column(JSON))
+    workflow_snapshot: dict | None = Field(default=None, sa_column=Column(JSON))
+    record_hash: str | None = None
     # Everything needed to pick execution back up where it paused:
     # the node id, the live state dict, the clock cursor, and the index
     # into the topological order. Internal — never surfaced by the API.
@@ -166,6 +236,11 @@ class RunTable(SQLModel, table=True):
         output = RunOutput(**self.output) if self.output is not None else None
         trace = [TraceEntry(**entry) for entry in (self.trace or [])]
         review = ReviewRecord(**self.review) if self.review is not None else None
+        snapshot = (
+            WorkflowSnapshot(**self.workflow_snapshot)
+            if self.workflow_snapshot is not None
+            else None
+        )
         awaiting_node_id = (
             (self.resume_state or {}).get("node_id")
             if self.status == "awaiting_review"
@@ -183,6 +258,8 @@ class RunTable(SQLModel, table=True):
             finishedAt=self.finished_at,
             review=review,
             awaitingNodeId=awaiting_node_id,
+            workflowSnapshot=snapshot,
+            recordHash=self.record_hash,
         )
 
     @classmethod
@@ -202,6 +279,11 @@ class RunTable(SQLModel, table=True):
             if run.review is not None
             else None
         )
+        snapshot_dict = (
+            run.workflow_snapshot.model_dump(by_alias=False, mode="json")
+            if run.workflow_snapshot is not None
+            else None
+        )
         return cls(
             id=run.id,
             workflow_id=run.workflow_id,
@@ -213,4 +295,6 @@ class RunTable(SQLModel, table=True):
             started_at=run.started_at,
             finished_at=run.finished_at,
             review=review_dict,
+            workflow_snapshot=snapshot_dict,
+            record_hash=run.record_hash,
         )

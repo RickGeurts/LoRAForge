@@ -1,3 +1,4 @@
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -6,7 +7,10 @@ from sqlmodel import Session, SQLModel, create_engine
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 DATA_DIR.mkdir(exist_ok=True)
-DB_PATH = DATA_DIR / "loraforge.db"
+# Overridable so the test suite can run against a throwaway file instead
+# of the analyst's working database — an audit trail is a poor place to
+# discover that a test wrote to it.
+DB_PATH = Path(os.environ.get("LORAFORGE_DB_PATH") or (DATA_DIR / "loraforge.db"))
 
 engine = create_engine(
     f"sqlite:///{DB_PATH}",

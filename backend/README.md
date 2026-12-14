@@ -31,12 +31,6 @@ Open http://127.0.0.1:8001/docs for the OpenAPI UI.
 
 If Ollama isn't reachable, calls return deterministic stub results so the app keeps rendering.
 
-- `LORAFORGE_SPIDER_ALLOW_PRIVATE_HOSTS` (default off) — lets the spider crawl
-  loopback/private addresses. Off by default: the guard exists so a mistyped
-  allowlist entry can't turn the crawler into a probe of your own network. Set
-  it to `1` only to crawl a local fixture site; the crawl log says loudly when
-  it is on.
-
 ## Endpoints
 
 - `GET/POST/DELETE /tasks` — Task registry (prompts, expected fields, etc.)
@@ -45,14 +39,63 @@ If Ollama isn't reachable, calls return deterministic stub results so the app ke
 - `GET/POST /workflows` — Workflow definitions
 - `GET /templates` — Workflow templates
 - `GET/POST/DELETE /runs` — Workflow runs with full audit trail
+- `GET /runs/{id}/audit` — Self-contained audit record (`?format=json|md`, `?download=true`)
 - `POST /finetune`, `GET /finetune/{id}` — Real QLoRA fine-tune jobs with live progress and per-epoch accuracy/F1
-- `GET/POST/DELETE /crawl/sources` — Registered crawl sources (root URL + domain allowlist)
-- `POST /crawl/runs`, `GET /crawl/runs/{id}`, `POST /crawl/runs/{id}/stop` — Crawls with a live event log
-- `GET /crawl/candidates`, `POST /crawl/candidates/{id}/decision` — Review queue and analyst verdicts
-- `PUT /crawl/sources/{id}` — Retune a source in place (depth, page budget, relevance floor)
-- `POST /crawl/candidates/rescore` — Re-score undecided candidates from cache after a taxonomy or adapter change
 - `GET /ollama/status` — Ollama daemon reachability (real probe)
 - `GET /ollama/models` — Locally pulled Ollama models (real `/api/tags`)
+
+## The audit record
+
+A run is the unit of evidence. Everything needed to defend its decision is
+stored on the run itself, and `GET /runs/{id}/audit` exports it as one
+document (JSON, or Markdown for a case file).
+
+**What each run records**
+
+- **The graph as executed.** Workflow rows are editable and version strings
+  don't necessarily move, so each run freezes the nodes, edges, bindings and
+  config it ran (`workflowSnapshot`). The export compares that graph's hash
+  against the live workflow and states whether it has been edited since.
+- **What each AI step was asked.** The rendered prompt verbatim, its sha256,
+  the system prompt, the Task id, and a hash of that task's prompt template as
+  it stood at run time. Templates are editable too: the id alone would not
+  distinguish two runs that were asked different questions.
+- **Which bytes were read.** Every loaded document carries the sha256 of the
+  file and of the extracted text, plus its size. The two differ whenever the
+  extractor changes, which a single digest could not tell apart from a changed
+  document.
+- **Per-step provenance.** Rule-by-rule validator outcomes, clause anchors,
+  chunk coverage for map-reduced documents, probe probabilities, artifact
+  digests — under `evidence` on each trace entry.
+- **The human sign-off.** Who decided what, when, and why.
+
+**Two separate verdicts**
+
+`integrity` recomputes the stored record hash. A mismatch means the record was
+altered after it was written — tamper-evident, not tamper-proof: anyone with
+the SQLite file can edit it, but not unnoticed. A run recorded before hashing
+existed reports `verified: null`, which is not the same as passing.
+
+`reliability` asks a different question: did each step do what its node type
+claims? Steps that produced placeholder text — because no model runtime was
+reachable, or because the node type has no implementation — are flagged
+`synthetic: true`, marked in the summary itself, excluded from the decision's
+explanation, and listed as caveats. A record with any of them is not
+assessment-grade.
+
+**What is never invented**
+
+No fabricated citations: `sources` lists only anchors a step actually produced,
+and is empty otherwise. No default confidence: the field is `null` when nothing
+measured one. A rejection carries no confidence rather than `0.0`.
+
+`tests/test_audit_record.py` is the executable specification for all of the
+above; run it before changing `services/executor.py` or `models/run.py`:
+
+```powershell
+cd backend
+..\.venv\Scripts\python.exe -m pytest tests -q
+```
 
 ## Layout
 
@@ -69,41 +112,54 @@ backend/
 │       ├── executor.py               # workflow executor (Ollama-backed AI nodes)
 │       ├── real_finetune.py          # QLoRA training loop
 │       ├── finetune_executor.py      # job runner + progress streaming
+│       ├── clause_extractor.py       # prospectus → citable clauses (real + marked-up)
 │       ├── mrel_clauses_dataset.py   # 200-row seed dataset
-│       ├── spider.py                 # allowlisted, robots-respecting crawler
-│       ├── candidate_scorer.py       # prospectus relevance (heuristics or trained adapter)
-│       ├── crawl_executor.py         # crawl job runner + live event log
 │       ├── templates.py              # seed workflow templates
+│       ├── audit.py                   # record hashing + audit-record export
 │       └── seed.py                   # lifespan-time seeding
+├── tests/                            # audit-record + step-evidence specs
 └── requirements.txt
 ```
 
-## Spider
+## Clause extraction
 
-Discovers prospectus PDFs on registered sources and files each one into a review
-queue. It is the only part of the backend that makes outbound requests, so it is
-deliberately constrained:
+`services/clause_extractor.py` turns a prospectus into citable clauses. It
+reads two conventions:
 
-- every URL must be inside the source's domain allowlist (dot-anchored, so
-  `evil-example.com` never matches an entry of `example.com`);
-- `robots.txt` is fetched per origin and honoured — an unreadable one means the
-  host is skipped, not crawled;
-- one request per host at a time, never faster than 0.5s regardless of config;
-- hosts resolving to loopback/private/link-local addresses are refused;
-- depth, page count, response size, and total runtime are all capped.
+- **Real prospectuses.** ALL-CAPS part headings (`TERMS AND CONDITIONS OF THE
+  NOTES`) with numbered conditions beneath them (`2. Status of the Senior
+  Preferred Notes`). Clauses are read from the terms-and-conditions part, so
+  the numbered risk factors and the Final Terms template are not mistaken for
+  contractual terms; consecutive numbering is what separates a condition from
+  prose that happens to start with a digit; and rows with dotted leaders are
+  table-of-contents entries, not headings.
+- **Marked-up samples.** Explicit `§4.2 Title:` markers, as in the bundled
+  fixtures. A document that marks its clauses takes precedence.
 
-Candidates are scored against an explicit MREL scope taxonomy: an instrument
-class (Additional Tier 1, Tier 2, Senior Non-Preferred, Senior Preferred, own
-funds / eligible liabilities), an out-of-scope class where one applies (covered
-bond, securitisation — secured and exempt from bail-in under BRRD Art. 44(2)(b)),
-and a document kind (final terms, supplement, transaction document,
-presentation). Anything below the source's **relevance floor** is filed as
-`skipped` rather than queued — still recorded and revealable on the crawl page,
-so a false negative stays recoverable.
+Clauses carry the **printed page** they start on, read from the page numbers
+the PDF prints on their own lines. The marker numbers the content that follows
+it — calibrated against the fixture's own table of contents — and the page
+sequence is the longest consistent rising run of those numbers, so a missing
+page number does not discard every later one and a stray figure in a table does
+not become a page. A clause whose page cannot be established carries `None`
+rather than a guess.
 
-**Nothing a crawl finds enters a dataset on its own.** Candidates are queued;
-approving one copies the PDF into `data/crawled-documents/` (point a Document
-Handler node at that folder) and records the verdict as a labelled row in the
-`ds_spider_relevance` dataset. Fine-tuning that dataset produces an adapter for
-the `spider_relevance` task, which the scorer then uses in place of heuristics —
-so the queue is pre-sorted by a classifier trained on your own decisions.
+Each clause is **typed by its heading and tagged by its content**: a condition
+headed "Status of the Senior Preferred Notes" is a `status` clause whose tags
+include `ranking` and `set_off`. Keywords match on word boundaries, so
+"unsubordinated" — the defining feature of a senior preferred note — does not
+read as "subordinated", its opposite. A body too long to be about one thing
+(Condition 6 of the fixture runs to 43,000 characters) is typed from its
+heading or not at all.
+
+`tests/test_clause_extraction.py` runs against the real prospectus in
+`data/sample-documents/`, not a synthetic sample.
+
+## Documents
+
+The Document Handler node reads from a filesystem path (`.txt`, `.md`, `.pdf`,
+`.docx`), hashing each file as it loads so the run records which bytes were
+assessed. Document acquisition is a separate concern and lives in a separate
+project: [ProspectusSpider](../../ProspectusSpider) crawls for prospectuses and
+copies approved ones into a folder, and a Document Handler node is pointed at
+that folder. No shared tables, no webhook — the handoff is the filesystem.

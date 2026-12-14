@@ -86,6 +86,10 @@ cd frontend; npm run build
 - torch is installed separately from the PyTorch CUDA index; do not pin it in `requirements.txt`.
 - Frontend: this Next.js version has breaking changes; read `frontend/AGENTS.md` and the docs in `node_modules/next/dist/docs/` before writing frontend code.
 
+## UI rules
+
+- Delete, Edit and Refresh/Renew buttons always show their matching icon next to the label (lucide-react): `Trash2` for delete/remove, `Pencil` for edit, `RefreshCw` for refresh/renew/re-run. Icon-only buttons of these kinds get an `aria-label`. Mark the icon `aria-hidden` and lay the button out with `inline-flex items-center gap-1.5`.
+
 ## Audit invariants (do not break)
 
 `backend/tests/test_audit_record.py` is the executable specification. In short:

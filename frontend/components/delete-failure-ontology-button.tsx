@@ -1,5 +1,6 @@
 "use client";
 
+import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
@@ -32,8 +33,9 @@ export function DeleteFailureOntologyButton({ id, name }: { id: string; name: st
       type="button"
       onClick={onClick}
       disabled={busy}
-      className="text-sm px-3 py-1.5 rounded-md border border-red-300 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
+      className="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-md border border-red-300 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50"
     >
+      <Trash2 size={14} aria-hidden />
       {busy ? "Deleting…" : "Delete ontology"}
     </button>
   );

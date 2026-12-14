@@ -1,5 +1,6 @@
 "use client";
 
+import { Pencil, Trash2 } from "lucide-react";
 import "@xyflow/react/dist/style.css";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -969,16 +970,18 @@ function ReviewGateConfig({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="text-sm px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white"
+          className="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white"
         >
+          {form ? <Pencil size={14} aria-hidden /> : null}
           {form ? "Edit the review gate" : "Design a review gate"}
         </button>
         {form ? (
           <button
             type="button"
             onClick={() => onConfigField(node.id, "review_form", undefined)}
-            className="text-sm px-3 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300"
+            className="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300"
           >
+            <Trash2 size={14} aria-hidden />
             Remove gate
           </button>
         ) : null}

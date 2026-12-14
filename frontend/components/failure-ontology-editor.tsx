@@ -1,5 +1,6 @@
 "use client";
 
+import { Trash2 } from "lucide-react";
 import "@xyflow/react/dist/style.css";
 
 import { useCallback, useMemo, useState } from "react";
@@ -626,8 +627,9 @@ function EditorInner({
               <button
                 type="button"
                 onClick={() => removeSubtree(selected.id)}
-                className="text-sm px-3 py-1.5 rounded-md border border-red-300 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40"
+                className="inline-flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-md border border-red-300 dark:border-red-900 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40"
               >
+                <Trash2 size={14} aria-hidden />
                 Delete
               </button>
             </div>

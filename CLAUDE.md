@@ -1,187 +1,95 @@
-# CLAUDE.md
+# CLAUDE.md — LoRA Forge
 
-## Project Name
-LoRA Forge
+LoRA Forge is a local-first web app for designing, running and auditing
+regulatory AI workflows built around modular LoRA adapters and local LLM
+runtimes (Ollama). Primary domain: bank resolution (Internal Resolution Team
+work: MREL eligibility, prospectus clause extraction, instrument
+classification).
 
-## Product Vision
-LoRA Forge is a local-first web application for designing, testing, and auditing regulatory AI workflows built around modular LoRA adapters and local LLM runtimes such as Ollama.
+LoRA Forge is NOT a chatbot. It is a visual, auditable, workflow-driven system
+for regulated decision support. When in doubt, choose the option that keeps a
+decision defensible.
 
-The primary domain is bank resolution, specifically workflows used by Internal Resolution Teams (IRTs), including:
-- MREL eligibility assessment
-- Prospectus clause extraction
-- Instrument classification
-- Regulatory decision support
+## Core principles
 
-LoRA Forge is NOT a chatbot. It is a visual, auditable, workflow-driven AI system for regulated decision support.
+1. Regulatory outputs must be auditable: a run carries everything needed to defend its decision.
+2. AI output carries traceable reasoning and real source references. Never invent citations or confidence.
+3. Human review is a real pause point with reviewer sign-off.
+4. Adapters are governed, versioned artifacts; base-model compatibility is enforced.
+5. Local-first: no external APIs, no cloud deployment, no auth system.
+6. Explicit workflows over hidden automation; simplicity and correctness over feature bloat.
+7. The UI must be usable by regulatory analysts, not only engineers.
 
-## Core Principles
-1. Regulatory outputs must be auditable
-2. AI must provide traceable reasoning and source references
-3. Human review must be supported
-4. Adapters are governed, versioned artifacts
-5. Base model compatibility must be enforced
-6. System must be local-first (Ollama)
-7. UI must be usable by regulatory analysts
-8. Prefer explicit workflows over hidden automation
-9. Simplicity and correctness over feature bloat
+Two separated flows:
+- Fine-tune flow (Dataset → Preprocess → Base model → LoRA trainer → Evaluation → Adapter registry) produces adapters.
+- Regulatory workflows consume adapters (e.g. Document → Extract → Classify → Validate → Confidence → Human review → Output).
 
-## Core Architecture Concept
-The system separates:
-- Fine-tune flows → produce adapters
-- Regulatory workflows → consume adapters
+## Current state (keep this section up to date)
 
-## Target Users
-Regulatory Analyst:
-- Uses templates
-- Reviews outputs
-- Needs auditability
+Everything below is real, not mocked:
+- FastAPI backend with SQLModel/SQLite persistence and lifespan seeding.
+- Registries: tasks, adapters, datasets, workflows, templates, runs.
+- Workflow execution: AI nodes call Ollama (deterministic placeholders when it is down, flagged `synthetic`), adapter-bound nodes run through HF + LoRA when weights exist, Transformer node, map-reduce chunking of whichever input makes a prompt oversized, rule validator, Human Review pause/resume.
+- Clause extraction reads real prospectuses (ALL-CAPS parts + numbered conditions + printed page numbers), not only `§N.M`-marked samples; clauses carry page, part, type and content tags.
+- Real QLoRA fine-tuning (classifier and generator tasks, accuracy/F1 or ROUGE-L) with live progress.
+- Audit record per run: frozen workflow snapshot, verbatim prompts + hashes, document hashes, per-step evidence, reviewer sign-off, record hash. Export via `GET /runs/{id}/audit`.
+- Failure ontologies: a versioned failure-mode tree per ontology, bound to workflow nodes (optionally scoped to branches), drawn as a mind map. At Human Review the reviewer tags the steps they disagree with; the tags are hashed into the audit record and the map shows tag counts per step.
+- React Flow workflow editor in a Next.js frontend.
 
-AI / Model Engineer:
-- Builds workflows
-- Configures adapters
+Out of scope here: document acquisition. The prospectus crawler lives in the
+sibling project `../ProspectusSpider` (ports 8002/3001). The handoff is the
+filesystem: the spider copies approved documents into a folder and a Document
+Handler node points at it. No shared tables, no webhooks. Do not re-add crawl
+or discovery code to this repo.
 
-## MVP Scope
-Templates:
-- MREL Eligibility Assessment
-- Prospectus Clause Extraction
-- Instrument Classification
+## Layout
 
-Features:
-- Constrained visual workflow builder
-- Adapter registry
-- Fine-tune flow representation (mock)
-- Workflow execution (mocked)
-- Ollama integration
-- Auditable outputs
+```
+backend/   FastAPI app (app/main.py, app/db.py, app/routers/, app/models/, app/services/), tests/
+frontend/  Next.js 16 + React 19 + Tailwind v4 (app/, components/, lib/api.ts)
+.venv/     Python 3.13 virtualenv at the repo root
+```
 
-## Visual Workflow Design
-Constrained graphical interface:
-- Node-based canvas (React Flow)
-- Drag & drop nodes
-- Strict validation rules
-- No arbitrary flows
+Key backend files: `services/executor.py` (workflow executor), `services/audit.py`
+(record hashing + export), `models/run.py` (run + trace model),
+`services/real_finetune.py` / `finetune_executor.py` (training), `services/seed.py`.
+Schema changes to existing tables go through `_COLUMN_PATCHES` in `app/db.py`
+(no Alembic yet).
 
-## Node Groups
-Documents:
-- Prospectus Loader
-- PDF Extractor
+## Commands (Windows / PowerShell, from the repo root)
 
-AI:
-- Clause Extractor
-- MREL Classifier
-- Instrument Classifier
+```powershell
+# Backend: port 8001. Port 8000 belongs to LabelLex on this machine.
+.\.venv\Scripts\Activate.ps1
+cd backend; uvicorn app.main:app --reload --port 8001     # docs: http://127.0.0.1:8001/docs
 
-Rules:
-- Validator
-- Confidence Filter
+# Backend tests: run before changing executor.py, models/run.py or audit.py
+cd backend; ..\.venv\Scripts\python.exe -m pytest tests -q
 
-Logic:
-- Router
-- Human Review
+# Frontend: port 3000, talks to http://127.0.0.1:8001 (NEXT_PUBLIC_API_BASE_URL)
+cd frontend; npm run dev
+cd frontend; npm run lint
+cd frontend; npm run build
+```
 
-Output:
-- Decision Output
-- Report Generator
+- Use `127.0.0.1`, not `localhost`, for backend URLs (Windows IPv6/IPv4 issues).
+- Env vars: `OLLAMA_BASE_URL` (default `http://localhost:11434`), `OLLAMA_DEFAULT_MODEL` (default `llama3.1:8b`), `LORAFORGE_DB_PATH` (tests point this at a throwaway file; never let tests touch `backend/data/loraforge.db`).
+- torch is installed separately from the PyTorch CUDA index; do not pin it in `requirements.txt`.
+- Frontend: this Next.js version has breaking changes; read `frontend/AGENTS.md` and the docs in `node_modules/next/dist/docs/` before writing frontend code.
 
-## Validation Rules
-- Must have input & output nodes
-- Valid connections only
-- Adapter must exist
-- Base model compatibility enforced
-- Confidence between 0 and 1
-- No invalid cycles
+## Audit invariants (do not break)
 
-## Fine-Tune Flow
-Dataset → Preprocess → Base Model → LoRA Trainer → Evaluation → Adapter Registry
+`backend/tests/test_audit_record.py` is the executable specification. In short:
+- `sources` lists only anchors a step actually produced; otherwise it is empty.
+- No default confidence: `null` when nothing measured one; a rejection has no confidence rather than `0.0`.
+- Placeholder output is marked `synthetic: true`, excluded from the decision's explanation and listed as a caveat.
+- Each run freezes the graph it executed (`workflowSnapshot`) and stores the record hash; `integrity` and `reliability` are separate verdicts.
 
-## Adapter Schema
-Adapter:
-- id
-- name
-- baseModel
-- taskType
-- version
-- status
-- trainingDataSummary
-- evaluationMetrics
-- createdAt
+## Working agreements for Claude
 
-## Workflow Example (MREL)
-Prospectus → Extract → Clause → Classifier → Validator → Confidence → Review → Output
-
-## Output Requirements
-- Decision
-- Confidence
-- Explanation
-- Sources
-- Adapter version
-- Workflow version
-- Timestamp
-
-## Backend (FastAPI)
-Endpoints:
-- /adapters
-- /workflows
-- /runs
-- /ollama/status
-- /ollama/models
-
-## Frontend (Next.js)
-Pages:
-- dashboard
-- templates
-- workflows
-- adapters
-- runs
-- settings
-
-## Audit & Governance
-Store:
-- Workflow version
-- Adapter version
-- Node outputs
-- Decision
-- Timestamp
-
-## Security
-- Local-first
-- No external APIs
-- Mark AI outputs
-
-## Non-Goals
-- Full training infra
-- Cloud deployment
-- Auth system
-- Real-time collaboration
-
-## Milestones
-1. Setup
-2. Models
-3. Dashboard
-4. Workflow builder
-5. Mock execution
-6. Ollama integration
-
-## Definition of Done
-User can:
-- Create workflow
-- Edit visually
-- Run workflow
-- See output
-- View history
-
-## Development Guidelines
-- TypeScript strict
-- Domain naming
-- Simple architecture
-
-## Claude Code Operational Rules
-- For any package install (`pip install`, `npm install`, `uv pip install`, etc.) and other long-running commands (builds, training runs, dev servers), always run via the Bash tool with `run_in_background: true`, or set `timeout: 600000` (10 min). The default 2-minute Bash timeout regularly kills slow installs mid-stream and leaves the workspace in an ambiguous state.
-- After a backgrounded install, verify with a fast follow-up (`pip show <pkg>` / `npm ls <pkg>`) before assuming it succeeded.
-
-## Final Instruction
-Build MVP with:
-- Visual workflow builder
-- Adapter registry
-- Mock execution
-- Ollama integration
+- Long-running commands (pip/npm installs, builds, training, dev servers): run in the background or with a 10-minute timeout; verify installs afterwards (`pip show`, `npm ls`).
+- Keep changes small and commit each finished unit of work with a message that explains why.
+- Push `main` to `origin` (github.com/RickGeurts/LoRAForge) after each finished unit of work, so the Claude project that monitors this repo sees the real state. Do not leave work only on this machine.
+- Run the backend tests before committing backend changes, and `npm run lint` before committing frontend changes. Report failures instead of skipping tests.
+- Update the "Current state" section above and the READMEs when a feature lands or is removed.
+- Never commit `backend/data/`, `*.db`, `.env*`, `.venv/`, adapter weights or `.claude/settings.local.json`.

@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import { api, type Dataset, type OllamaModel, type Task } from "@/lib/api";
@@ -77,9 +78,9 @@ export function FineTuneForm({
     return (
       <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-900 p-4 text-sm text-amber-900 dark:text-amber-200">
         No datasets available. Add one on the{" "}
-        <a href="/datasets" className="underline">
+        <Link href="/datasets" className="underline">
           Datasets
-        </a>{" "}
+        </Link>{" "}
         page before starting a training run.
       </div>
     );
@@ -135,9 +136,9 @@ export function FineTuneForm({
                 Task <code>{selectedDataset.taskType}</code> isn&apos;t in the
                 Task registry. The adapter will still record this slug — define
                 the task on the{" "}
-                <a href="/tasks" className="underline">
+                <Link href="/tasks" className="underline">
                   Tasks
-                </a>{" "}
+                </Link>{" "}
                 page first if you want the workflow editor to surface it.
               </p>
             )}
